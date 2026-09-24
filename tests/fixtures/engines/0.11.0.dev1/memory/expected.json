@@ -1,0 +1,20 @@
+{
+  "engine": "0.11.0.dev1",
+  "source": "live mcpgen probe --resource + merge + codegen on engine 0.11.0.dev1 against the memory server, over the committed eval/memory tool shapes; see ../../README.md",
+  "checks": {
+    "ast": "pass",
+    "signatures": "pass",
+    "idempotency": "pass",
+    "pii": "pass"
+  },
+  "check_details": {
+    "ast": "",
+    "signatures": "",
+    "idempotency": "offline determinism check (real tool schemas from memory.mcpgen.json + 1 resource(s), 0 template(s))",
+    "pii": ""
+  },
+  "modes_hit": [
+    "B",
+    "R"
+  ]
+}

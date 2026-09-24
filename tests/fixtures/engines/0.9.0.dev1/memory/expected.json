@@ -1,0 +1,19 @@
+{
+  "engine": "0.9.0.dev1",
+  "source": "eval/memory at commit 616a777 \u2014 expected values are the committed result.json, i.e. what the harness reported for this run",
+  "checks": {
+    "ast": "pass",
+    "signatures": "pass",
+    "idempotency": "pass",
+    "pii": "pass"
+  },
+  "check_details": {
+    "ast": "",
+    "signatures": "",
+    "idempotency": "offline determinism check (real tool schemas from memory.mcpgen.json)",
+    "pii": ""
+  },
+  "modes_hit": [
+    "B"
+  ]
+}

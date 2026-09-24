@@ -1,0 +1,356 @@
+{
+  "format_version": 1,
+  "resource_templates": {
+    "demo://resource/dynamic/blob/{resourceId}": {
+      "description": "Binary (base64) dynamic resource fabricated from the {resourceId} variable, which must be an integer.",
+      "mimeType": "application/octet-stream",
+      "name": "Dynamic Blob Resource"
+    },
+    "demo://resource/dynamic/text/{resourceId}": {
+      "description": "Plaintext dynamic resource fabricated from the {resourceId} variable, which must be an integer.",
+      "mimeType": "text/plain",
+      "name": "Dynamic Text Resource"
+    }
+  },
+  "resources": {
+    "demo://resource/static/document/architecture.md": {
+      "description": "Static document file exposed from /docs: architecture.md",
+      "mimeType": "text/markdown",
+      "name": "architecture.md"
+    },
+    "demo://resource/static/document/extension.md": {
+      "description": "Static document file exposed from /docs: extension.md",
+      "mimeType": "text/markdown",
+      "name": "extension.md"
+    },
+    "demo://resource/static/document/features.md": {
+      "description": "Static document file exposed from /docs: features.md",
+      "mimeType": "text/markdown",
+      "name": "features.md"
+    },
+    "demo://resource/static/document/how-it-works.md": {
+      "description": "Static document file exposed from /docs: how-it-works.md",
+      "mimeType": "text/markdown",
+      "name": "how-it-works.md"
+    },
+    "demo://resource/static/document/instructions.md": {
+      "description": "Static document file exposed from /docs: instructions.md",
+      "mimeType": "text/markdown",
+      "name": "instructions.md"
+    },
+    "demo://resource/static/document/startup.md": {
+      "description": "Static document file exposed from /docs: startup.md",
+      "mimeType": "text/markdown",
+      "name": "startup.md"
+    },
+    "demo://resource/static/document/structure.md": {
+      "description": "Static document file exposed from /docs: structure.md",
+      "mimeType": "text/markdown",
+      "name": "structure.md"
+    }
+  },
+  "server": "everything",
+  "tools": {
+    "echo": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Echoes back the input string",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message": {
+            "description": "Message to echo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      }
+    },
+    "get-annotated-message": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Demonstrates how annotations can be used to provide metadata about content.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "includeImage": {
+            "default": false,
+            "description": "Whether to include an example image",
+            "type": "boolean"
+          },
+          "messageType": {
+            "description": "Type of message to demonstrate different annotation patterns",
+            "enum": [
+              "debug",
+              "error",
+              "success"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "messageType"
+        ],
+        "type": "object"
+      }
+    },
+    "get-env": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Returns all environment variables, helpful for debugging MCP server configuration",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {},
+        "type": "object"
+      }
+    },
+    "get-resource-links": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Returns up to ten resource links that reference different types of resources",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "count": {
+            "default": 3,
+            "description": "Number of resource links to return (1-10)",
+            "maximum": 10,
+            "minimum": 1,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "get-resource-reference": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Returns a resource reference that can be used by MCP clients",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "resourceId": {
+            "default": 1,
+            "description": "ID of the text resource to fetch",
+            "type": "number"
+          },
+          "resourceType": {
+            "default": "Text",
+            "enum": [
+              "Blob",
+              "Text"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "get-structured-content": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Returns structured content along with an output schema for client data validation",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "location": {
+            "description": "Choose city",
+            "enum": [
+              "Chicago",
+              "Los Angeles",
+              "New York"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "location"
+        ],
+        "type": "object"
+      }
+    },
+    "get-sum": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Returns the sum of two numbers",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "a": {
+            "description": "First number",
+            "type": "number"
+          },
+          "b": {
+            "description": "Second number",
+            "type": "number"
+          }
+        },
+        "required": [
+          "a",
+          "b"
+        ],
+        "type": "object"
+      }
+    },
+    "get-tiny-image": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Returns a tiny MCP logo image.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {},
+        "type": "object"
+      }
+    },
+    "gzip-file-as-resource": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Compresses a single file using gzip compression. Depending upon the selected output type, returns either the compressed data as a gzipped resource or a resource link, allowing it to be downloaded in a subsequent request during the current session.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "data": {
+            "default": "https://raw.githubusercontent.com/modelcontextprotocol/servers/refs/heads/main/README.md",
+            "description": "URL or data URI of the file content to compress",
+            "format": "uri",
+            "type": "string"
+          },
+          "name": {
+            "default": "README.md.gz",
+            "description": "Name of the output file",
+            "type": "string"
+          },
+          "outputType": {
+            "default": "resourceLink",
+            "description": "How the resulting gzipped file should be returned. 'resourceLink' returns a link to a resource that can be read later, 'resource' returns a full resource object.",
+            "enum": [
+              "resource",
+              "resourceLink"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "simulate-research-query": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Simulates a deep research operation that gathers, analyzes, and synthesizes information. Demonstrates MCP task-based operations with progress through multiple stages. If 'ambiguous' is true and client supports elicitation, sends an elicitation request for clarification.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "ambiguous": {
+            "default": false,
+            "description": "Simulate an ambiguous query that requires clarification (triggers input_required status)",
+            "type": "boolean"
+          },
+          "topic": {
+            "description": "The research topic to investigate",
+            "type": "string"
+          }
+        },
+        "required": [
+          "topic"
+        ],
+        "type": "object"
+      }
+    },
+    "toggle-simulated-logging": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Toggles simulated, random-leveled logging on or off.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {},
+        "type": "object"
+      }
+    },
+    "toggle-subscriber-updates": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Toggles simulated resource subscription updates on or off.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {},
+        "type": "object"
+      }
+    },
+    "trigger-long-running-operation": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Demonstrates a long running operation with progress updates.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "duration": {
+            "default": 10,
+            "description": "Duration of the operation in seconds",
+            "type": "number"
+          },
+          "steps": {
+            "default": 5,
+            "description": "Number of steps in the operation",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      }
+    }
+  }
+}

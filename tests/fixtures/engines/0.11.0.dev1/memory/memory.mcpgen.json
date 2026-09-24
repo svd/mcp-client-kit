@@ -1,0 +1,315 @@
+{
+  "format_version": 1,
+  "resource_templates": {},
+  "resources": {
+    "memory://knowledge-graph": {
+      "description": "The full knowledge graph with all entities and relations",
+      "mimeType": "application/json",
+      "name": "knowledge-graph"
+    }
+  },
+  "server": "memory",
+  "tools": {
+    "add_observations": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Add new observations to existing entities in the knowledge graph",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "observations": {
+            "items": {
+              "properties": {
+                "contents": {
+                  "description": "An array of observation contents to add",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "entityName": {
+                  "description": "The name of the entity to add the observations to",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "contents",
+                "entityName"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "observations"
+        ],
+        "type": "object"
+      }
+    },
+    "create_entities": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Create multiple new entities in the knowledge graph",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "entities": {
+            "items": {
+              "properties": {
+                "entityType": {
+                  "description": "The type of the entity",
+                  "type": "string"
+                },
+                "name": {
+                  "description": "The name of the entity",
+                  "type": "string"
+                },
+                "observations": {
+                  "description": "An array of observation contents associated with the entity",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "entityType",
+                "name",
+                "observations"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "entities"
+        ],
+        "type": "object"
+      }
+    },
+    "create_relations": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Create multiple new relations between entities in the knowledge graph. Relations should be in active voice",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "relations": {
+            "items": {
+              "properties": {
+                "from": {
+                  "description": "The name of the entity where the relation starts",
+                  "type": "string"
+                },
+                "relationType": {
+                  "description": "The type of the relation",
+                  "type": "string"
+                },
+                "to": {
+                  "description": "The name of the entity where the relation ends",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "from",
+                "relationType",
+                "to"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "relations"
+        ],
+        "type": "object"
+      }
+    },
+    "delete_entities": {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Delete multiple entities and their associated relations from the knowledge graph",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "entityNames": {
+            "description": "An array of entity names to delete",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "entityNames"
+        ],
+        "type": "object"
+      }
+    },
+    "delete_observations": {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Delete specific observations from entities in the knowledge graph",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "deletions": {
+            "items": {
+              "properties": {
+                "entityName": {
+                  "description": "The name of the entity containing the observations",
+                  "type": "string"
+                },
+                "observations": {
+                  "description": "An array of observations to delete",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "entityName",
+                "observations"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "deletions"
+        ],
+        "type": "object"
+      }
+    },
+    "delete_relations": {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Delete multiple relations from the knowledge graph",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "relations": {
+            "description": "An array of relations to delete",
+            "items": {
+              "properties": {
+                "from": {
+                  "description": "The name of the entity where the relation starts",
+                  "type": "string"
+                },
+                "relationType": {
+                  "description": "The type of the relation",
+                  "type": "string"
+                },
+                "to": {
+                  "description": "The name of the entity where the relation ends",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "from",
+                "relationType",
+                "to"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "relations"
+        ],
+        "type": "object"
+      }
+    },
+    "open_nodes": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Open specific nodes in the knowledge graph by their names",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "names": {
+            "description": "An array of entity names to retrieve",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "names"
+        ],
+        "type": "object"
+      }
+    },
+    "read_graph": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read the entire knowledge graph",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {},
+        "type": "object"
+      }
+    },
+    "search_nodes": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Search for nodes in the knowledge graph based on a query",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "query": {
+            "description": "The search query to match against entity names, types, and observation content",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      }
+    }
+  }
+}

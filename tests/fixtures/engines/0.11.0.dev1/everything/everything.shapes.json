@@ -1,0 +1,129 @@
+{
+  "echo": {
+    "unwrap": [],
+    "return_model": null,
+    "input_overrides": {},
+    "fields": {},
+    "source": "live",
+    "probed_args": {
+      "message": "eval probe"
+    }
+  },
+  "get-annotated-message": {
+    "unwrap": [],
+    "return_model": null,
+    "input_overrides": {},
+    "fields": {},
+    "source": "live",
+    "probed_args": {
+      "messageType": "debug"
+    }
+  },
+  "get-env": {
+    "unwrap": [],
+    "return_model": null,
+    "input_overrides": {},
+    "fields": {},
+    "source": "live",
+    "probed_args": {}
+  },
+  "get-resource-links": {
+    "unwrap": [],
+    "return_model": null,
+    "input_overrides": {},
+    "fields": {},
+    "source": "live",
+    "probed_args": {
+      "count": 3
+    }
+  },
+  "get-resource-reference": {
+    "unwrap": [],
+    "return_model": null,
+    "input_overrides": {},
+    "fields": {},
+    "source": "live",
+    "probed_args": {
+      "resourceType": "Blob",
+      "resourceId": 2
+    }
+  },
+  "get-structured-content": {
+    "unwrap": [],
+    "return_model": "WeatherReport",
+    "input_overrides": {},
+    "fields": {
+      "temperature": "int",
+      "conditions": "str",
+      "humidity": "int"
+    },
+    "source": "live",
+    "probed_args": [
+      {
+        "location": "New York"
+      },
+      {
+        "location": "Chicago"
+      },
+      {
+        "location": "Los Angeles"
+      }
+    ]
+  },
+  "get-sum": {
+    "unwrap": [],
+    "return_model": null,
+    "input_overrides": {},
+    "fields": {},
+    "source": "live",
+    "probed_args": {
+      "a": 2,
+      "b": 3
+    }
+  },
+  "get-tiny-image": {
+    "unwrap": [],
+    "return_model": null,
+    "input_overrides": {},
+    "fields": {},
+    "source": "live",
+    "probed_args": {}
+  },
+  "trigger-long-running-operation": {
+    "unwrap": [],
+    "return_model": null,
+    "input_overrides": {},
+    "fields": {},
+    "source": "live",
+    "probed_args": {
+      "duration": 1,
+      "steps": 2
+    }
+  },
+  "demo://resource/dynamic/blob/{resourceId}": {
+    "kind": "resource_template",
+    "unwrap": [],
+    "return_model": null,
+    "input_overrides": {},
+    "fields": {},
+    "source": "live",
+    "probed_args": {
+      "resourceId": "1"
+    },
+    "_observed_shape": "bytes",
+    "_observed_bytes": 56
+  },
+  "demo://resource/dynamic/text/{resourceId}": {
+    "kind": "resource_template",
+    "unwrap": [],
+    "return_model": null,
+    "input_overrides": {},
+    "fields": {},
+    "source": "live",
+    "probed_args": {
+      "resourceId": "2"
+    },
+    "_observed_shape": "str",
+    "_observed_bytes": 65
+  }
+}
