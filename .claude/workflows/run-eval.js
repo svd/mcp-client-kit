@@ -161,6 +161,8 @@ const results = await pipeline(
           server:        { type: 'string' },
           tool_count:    { type: 'number' },
           shaped_tools:  { type: 'array', items: { type: 'string' } },
+          resource_count:   { type: 'number' },
+          shaped_resources: { type: 'array', items: { type: 'string' } },
           verdict_hint:  { type: 'string' },
           notes:         { type: 'string' },
         },
@@ -168,7 +170,7 @@ const results = await pipeline(
       },
     })
 
-    log(`[${server.name}] Generate done — ${summary.tool_count ?? '?'} tools, verdict: ${summary.verdict_hint ?? '?'}`)
+    log(`[${server.name}] Generate done — ${summary.tool_count ?? '?'} tools, ${summary.resource_count ?? 0} resources, verdict: ${summary.verdict_hint ?? '?'}`)
     return { server, summary }
   },
 
@@ -188,7 +190,8 @@ const results = await pipeline(
      ${server.name}.verify.json).
    - Write the runner to eval/${server.name}/run.py.
    - Transport ${server.transport}, auth ${server.auth}, launch/URL: ${server.launch}.
-   - Read-only tools only; do NOT auto-run the generated script.
+   - Read-only tools and resource accessors only (reading a resource never changes the
+     server); do NOT auto-run the generated script.
    Let the skill select tools, pick real args from verify.json, emit one call per probed
    discriminator variant, and validate the output statically (ast/py_compile).
 

@@ -75,7 +75,9 @@ Three eval-harness–specific rules the skill fallback does not cover:
   mutating tool, so a server whose interesting shapes only appear once its store holds data —
   `memory`, for example — would otherwise be probed empty and yield unobservable inner shapes.
   Seeding is the only place you may call a mutating tool; do not call any other. Record in
-  `session-overview.md` which seeds ran and whether each succeeded.
+  `session-overview.md` which seeds ran and whether each succeeded. Reading **resources** is not
+  covered by this rule: a resource read never changes the server, so probe the resources the
+  skill selects.
 - **Runner generation is not your job.** `eval/{{SERVER_NAME}}/run.py` is written by the harness's
   own verify stage after you finish, via `mcp-client-kit:generate-mcp-runner`. Do not generate it,
   and do not report its absence as a skipped step or a finding.
@@ -97,8 +99,10 @@ Open the file with this section immediately after the H1 title:
 Then continue with:
 
 - How many tools the server exposes and how many were probed vs. skipped
+- How many resources and resource templates it exposes (or `resources: none`), which were
+  probed, and which data-like statics were skipped
 - Any interesting or surprising responses (unexpected schema, empty results, errors)
-- Shape decisions for each probed tool: unwrap path chosen, return model name, and why
+- Shape decisions for each probed tool and resource: unwrap path chosen, return model name, and why
 - Whether the final generated module parsed cleanly
 
 ## Artifact format rules
@@ -118,12 +122,18 @@ When done, output this exact JSON block (the Workflow parser looks for it):
   "server": "{{SERVER_NAME}}",
   "tool_count": 0,
   "shaped_tools": ["tool1", "tool2"],
+  "resource_count": 0,
+  "shaped_resources": ["risk://dictionary"],
   "verdict_hint": "pass",
   "notes": "..."
 }
 ```
 
 Do NOT commit or `git add` anything. Leave all four artifacts (`session-overview.md`, `<server>.py`, `<server>.shapes.json`, `result.json`) in the working tree for the user to review and commit manually.
+
+`resource_count` is the number of static resources plus resource templates listed (0 when the
+server has none); `shaped_resources` lists the shapes.json keys of resource entries that got a
+`return_model`.
 
 `verdict_hint` values:
 - `"pass"` — all probed tools produced honest shapes, generated module parses cleanly

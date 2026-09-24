@@ -424,3 +424,27 @@ def test_mixed_version_banner_names_the_remedy() -> None:
     line = render_version_line([_row_for("alpha", "0.8.0"), _row_for("beta", "0.9.0.dev1")])
     assert "mixed engine versions" in line
     assert "/rerun-eval-at-version" in line
+
+
+def test_render_matrix_has_mode_r_column() -> None:
+    output = render_matrix([{**SAMPLE_RESULT, "modes_hit": ["R"]}])
+    header, sep, row = output.splitlines()[:3]
+    assert "Mode R" in header
+    assert header.count("|") == sep.count("|") == row.count("|")
+    cells = [c.strip() for c in row.split("|")]
+    assert cells[header.split("|").index(" Mode R ")] == "✅"
+
+
+def test_humanize_skip_resource_accessor_not_found() -> None:
+    icon, label, prose = _humanize_skip(  # type: ignore[misc]
+        "resource accessor for 'risk://dictionary' not found in generated module"
+    )
+    assert label == "not run"
+    assert "risk://dictionary" in prose
+
+
+def test_humanize_skip_resource_args_unmappable() -> None:
+    icon, label, prose = _humanize_skip(  # type: ignore[misc]
+        "resource_args_unmappable: accessor 'read_x' has no parameter for ['id']"
+    )
+    assert label == "not run"

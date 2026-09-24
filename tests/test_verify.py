@@ -943,3 +943,270 @@ def test_sync_path_call_is_time_bounded(monkeypatch) -> None:
     # On 3.11+ asyncio.TimeoutError is the builtin; on 3.10 it is a distinct class.
     with pytest.raises((TimeoutError, asyncio.TimeoutError)):
         v._call_once(hangs, object(), {})
+
+
+# ---------------------------------------------------------------------------
+# MCP resources (mcp-client-kit >= 0.11.0): shapes.json entries keyed by URI
+# ---------------------------------------------------------------------------
+
+_RESOURCE_ENTRY = {
+    "kind": "resource",
+    "return_model": "Graph",
+    "fields": {"entities": "list", "relations": "list"},
+    "source": "live",
+    "probed_args": {},
+}
+
+# Accessors located by their `Resource:` docstring line, as codegen emits them.
+_MODULE_WITH_ACCESSORS = '''\
+async def get_me(caller, **kwargs):
+    return {"login": "octocat", "id": 1}
+
+
+async def read_memory_knowledge_graph(caller):
+    """The full knowledge graph
+
+    Resource: memory://knowledge-graph
+    MIME type: application/json"""
+    return {"entities": [], "relations": []}
+
+
+def _expand_uri(tpl, values):
+    return tpl
+
+
+async def read_dimension_by_unit_type(caller, *, unit_type):
+    """Resource template: dimension://by-unit-type/{unit.type}"""
+    uri = _expand_uri('dimension://by-unit-type/{unit.type}', {'unit.type': unit_type})
+    assert unit_type == "PROJECT", unit_type
+    return [{"id": "d1", "label": "Dim"}]
+'''
+
+
+def _write(tmp_path: Path, shapes: dict, module: str = _MODULE_WITH_ACCESSORS) -> Path:
+    (tmp_path / "testserver.py").write_text(module, encoding="utf-8")
+    path = tmp_path / "testserver.shapes.json"
+    path.write_text(json.dumps(shapes), encoding="utf-8")
+    return path
+
+
+def test_check_roundtrip_prefers_tool_over_resource_sorted_first(tmp_path: Path) -> None:
+    """A resource entry ahead of a shaped tool must not be taken for the tool.
+
+    merge sorts part files by URL-quoted key, so `memory%3A...` lands before
+    `open_nodes`; the tool must still be the candidate.
+    """
+    shapes = _write(
+        tmp_path,
+        {
+            "memory://knowledge-graph": _RESOURCE_ENTRY,
+            "get_me": {"return_model": "User", "fields": {"login": "str"}, "probed_args": {}},
+        },
+    )
+    result = check_roundtrip(_SPEC_FAKE, tmp_path, shapes)
+    assert result.status == "pass", f"{result.status}: {result.detail}"
+    assert result.detail == "live call to 'get_me' returned typed result"
+
+
+def test_check_roundtrip_falls_back_to_static_resource_accessor(tmp_path: Path) -> None:
+    """With no shaped read-only tool, a shaped static resource is read live instead."""
+    shapes = _write(
+        tmp_path,
+        {
+            "memory://knowledge-graph": _RESOURCE_ENTRY,
+            "search": {"return_model": None, "_observed_shape": "str"},
+        },
+    )
+    result = check_roundtrip(_SPEC_FAKE, tmp_path, shapes)
+    assert result.status == "pass", f"{result.status}: {result.detail}"
+    assert "'read_memory_knowledge_graph'" in result.detail
+    assert "memory://knowledge-graph" in result.detail
+
+
+def test_check_roundtrip_template_args_map_raw_names_to_params(tmp_path: Path) -> None:
+    """verify.json keys a template by its string and its args by raw variable names."""
+    tpl = "dimension://by-unit-type/{unit.type}"
+    shapes = _write(
+        tmp_path,
+        {
+            tpl: {
+                "kind": "resource_template",
+                "return_model": "Dimension",
+                "return_container": "list",
+                "fields": {"id": "str", "label": "str"},
+                "probed_args": {"unit.type": "<example-unit-type>"},
+            }
+        },
+    )
+    (tmp_path / "testserver.verify.json").write_text(
+        json.dumps({tpl: {"unit.type": "PROJECT"}}), encoding="utf-8"
+    )
+    result = check_roundtrip(_SPEC_FAKE, tmp_path, shapes)
+    assert result.status == "pass", f"{result.status}: {result.detail}"
+    assert "'read_dimension_by_unit_type'" in result.detail
+
+
+def test_check_roundtrip_unmappable_resource_args_skip(tmp_path: Path) -> None:
+    """A variable the accessor does not take is named, not passed through blindly."""
+    tpl = "dimension://by-unit-type/{unit.type}"
+    shapes = _write(
+        tmp_path,
+        {
+            tpl: {
+                "kind": "resource_template",
+                "return_model": "Dimension",
+                "return_container": "list",
+                "fields": {"id": "str"},
+                "probed_args": {"unitType": "PROJECT"},
+            }
+        },
+    )
+    result = check_roundtrip(_SPEC_FAKE, tmp_path, shapes)
+    assert result.status == "skip"
+    assert result.detail.startswith("resource_args_unmappable"), result.detail
+
+
+def test_check_roundtrip_missing_accessor_skip(tmp_path: Path) -> None:
+    """A shaped resource with no accessor in the module gets its own skip reason."""
+    shapes = _write(tmp_path, {"risk://dictionary": {**_RESOURCE_ENTRY}})
+    result = check_roundtrip(_SPEC_FAKE, tmp_path, shapes)
+    assert result.status == "skip"
+    assert (
+        result.detail == "resource accessor for 'risk://dictionary' not found in generated module"
+    )
+
+
+def test_check_roundtrip_untyped_resource_keeps_by_design(tmp_path: Path) -> None:
+    """A blob resource (no return_model) beside prose tools is still 'by design'."""
+    shapes = _write(
+        tmp_path,
+        {
+            "demo://resource/dynamic/blob/{resourceId}": {
+                "kind": "resource_template",
+                "return_model": None,
+                "_observed_shape": "bytes",
+            },
+            "search": {"return_model": None, "_observed_shape": "str"},
+        },
+    )
+    result = check_roundtrip(_SPEC_FAKE, tmp_path, shapes)
+    assert result.detail == "no_shaped_tool_by_design", result.detail
+
+
+def test_check_idempotency_renders_resources_from_manifest(tmp_path: Path) -> None:
+    """Manifest resource sections are rendered, and the label says so."""
+    shapes = tmp_path / "testserver.shapes.json"
+    shapes.write_text(
+        json.dumps({**_SHAPES_FOR_IDEM, "memory://knowledge-graph": _RESOURCE_ENTRY}),
+        encoding="utf-8",
+    )
+    manifest = {
+        **_MCPGEN_JSON,
+        "resources": {"memory://knowledge-graph": {"name": "kg", "mimeType": "application/json"}},
+        "resource_templates": {"dimension://by-unit-type/{unitType}": {"name": "dim"}},
+    }
+    (tmp_path / "testserver.mcpgen.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    result = check_idempotency("testserver", shapes)
+    assert result.status == "pass", f"{result.status}: {result.detail}"
+    assert "real tool schemas" in result.detail
+    assert "1 resource(s), 1 template(s)" in result.detail, result.detail
+
+
+def test_idempotency_render_input_includes_accessors(tmp_path: Path) -> None:
+    """The rebuilt listings reach render_module: accessors appear in its output."""
+    import mcpgen.codegen as codegen
+
+    from eval_harness.verify import _idempotency_tools
+
+    shapes_data = {**_SHAPES_FOR_IDEM, "memory://knowledge-graph": _RESOURCE_ENTRY}
+    shapes = tmp_path / "testserver.shapes.json"
+    manifest = {**_MCPGEN_JSON, "resources": {"memory://knowledge-graph": {"name": "kg"}}}
+    (tmp_path / "testserver.mcpgen.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    render = _idempotency_tools("testserver", shapes, shapes_data)
+    src = codegen.render_module(
+        "testserver",
+        render.tools,
+        shapes=shapes_data,
+        resources=render.resources,
+        resource_templates=render.resource_templates,
+    )
+    assert "async def read_memory_knowledge_graph(" in src
+    assert "-> Graph:" in src
+
+
+def test_idempotency_stub_fallback_does_not_stub_uris_as_tools(tmp_path: Path) -> None:
+    """Without a manifest, resource keys become resource stubs, never tool stubs."""
+    from eval_harness.verify import _idempotency_tools
+
+    shapes_data = {
+        **_SHAPES_FOR_IDEM,
+        "memory://knowledge-graph": _RESOURCE_ENTRY,
+        "dimension://by-unit-type/{unitType}": {"kind": "resource_template", "return_model": None},
+    }
+    render = _idempotency_tools("testserver", tmp_path / "testserver.shapes.json", shapes_data)
+    assert [t["name"] for t in render.tools] == ["get_current_time"]
+    assert render.resources == [{"uri": "memory://knowledge-graph"}]
+    assert render.resource_templates == [{"uriTemplate": "dimension://by-unit-type/{unitType}"}]
+    assert "stub schemas" in render.label
+    assert "1 resource(s), 1 template(s)" in render.label
+
+
+def test_check_idempotency_tools_only_label_unchanged(tmp_path: Path) -> None:
+    """A manifest tracking no resources keeps the pre-0.11.0 detail byte-identical."""
+    shapes = tmp_path / "testserver.shapes.json"
+    shapes.write_text(json.dumps(_SHAPES_FOR_IDEM), encoding="utf-8")
+    manifest = {**_MCPGEN_JSON, "resources": {}, "resource_templates": {}}
+    (tmp_path / "testserver.mcpgen.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    result = check_idempotency("testserver", shapes)
+    assert (
+        result.detail == "offline determinism check (real tool schemas from testserver.mcpgen.json)"
+    )
+
+
+def test_check_pii_flags_personal_id_in_static_resource_key(tmp_path: Path) -> None:
+    """merge never scrubs a resource key, so the verifier must catch it."""
+    shapes = tmp_path / "testserver.shapes.json"
+    shapes.write_text(
+        json.dumps({"users://jane.doe@example.com/profile": {**_RESOURCE_ENTRY}}),
+        encoding="utf-8",
+    )
+    result = check_pii(shapes)
+    assert result.status == "fail", result.detail
+
+
+def test_check_pii_passes_clean_resource_keys(tmp_path: Path) -> None:
+    shapes = tmp_path / "testserver.shapes.json"
+    shapes.write_text(
+        json.dumps(
+            {
+                "memory://knowledge-graph": _RESOURCE_ENTRY,
+                "dimension://by-unit-type/{unitType}": {
+                    "kind": "resource_template",
+                    "probed_args": {"unitType": "PROJECT"},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = check_pii(shapes)
+    assert result.status == "pass", result.detail
+
+
+def test_modes_hit_resources_add_only_r() -> None:
+    from eval_harness.verify import _compute_modes_hit
+
+    typed = {"memory://knowledge-graph": _RESOURCE_ENTRY}
+    assert _compute_modes_hit(typed) == ["R"]
+
+    blob = {"demo://blob/{id}": {"kind": "resource_template", "return_model": None}}
+    assert _compute_modes_hit(blob) == []
+
+    mixed = {
+        **typed,
+        "get_me": {"return_model": "User", "fields": {"login": "str"}},
+        "search": {"return_model": None},
+    }
+    assert _compute_modes_hit(mixed) == ["A", "B", "R"]

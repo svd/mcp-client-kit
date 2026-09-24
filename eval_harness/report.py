@@ -77,14 +77,15 @@ _MODE_LEGEND = """\
 > * **Mode B** = single-record TypedDict with `_dig` unwrap.
 > * **Mode C** = list TypedDict with `_dig_list` unwrap.
 > * **Mode D** = discriminator `@overload` emission.
+> * **Mode R** = typed resource accessor (`read_*` returning a TypedDict or `list[...]`).
 > * **Path E** = skeleton tool added; re-gen byte-identical (idempotency).
 > * **Path F** = recursive / nested response structure (design note, not yet a runtime feature).\
 """
 
 _TABLE_HEADER = (
-    "| Server | Engine | Transport | Auth | Mode A | Mode B | Mode C | Mode D "
+    "| Server | Engine | Transport | Auth | Mode A | Mode B | Mode C | Mode D | Mode R "
     "| Path E | Path F | Verdict |\n"
-    "|---|---|---|---|---|---|---|---|---|---|---|"
+    "|---|---|---|---|---|---|---|---|---|---|---|---|"
 )
 
 
@@ -117,7 +118,7 @@ def render_matrix(results: list[dict[str, Any]]) -> str:
         row = (
             f"| {server} | {_engine_cell(r)} | {transport} | {auth} "
             f"| {mode_cell(modes, 'A')} | {mode_cell(modes, 'B')} "
-            f"| {mode_cell(modes, 'C')} | {mode_cell(modes, 'D')} "
+            f"| {mode_cell(modes, 'C')} | {mode_cell(modes, 'D')} | {mode_cell(modes, 'R')} "
             f"| {path_e} | {path_f} | {verdict} |"
         )
         lines.append(row)
@@ -190,6 +191,12 @@ def _humanize_skip(detail: str) -> tuple[str, str, str] | None:
         end = detail.index("'", len("function '"))
         fn_name = detail[len("function '") : end]
         return ("⊘", "not run", f"generated function '{fn_name}' not found")
+    if detail.startswith("resource accessor for '") and "not found in generated module" in detail:
+        end = detail.index("'", len("resource accessor for '"))
+        key = detail[len("resource accessor for '") : end]
+        return ("⊘", "not run", f"no generated accessor for resource '{key}'")
+    if detail.startswith("resource_args_unmappable"):
+        return ("⊘", "not run", "resource args do not match the accessor's parameters")
     if detail.startswith("Could not load shapes.json"):
         return ("⊘", "not run", "could not load shapes.json")
 

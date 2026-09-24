@@ -4,9 +4,10 @@ generated artifacts and writes result.json.
 Checks:
   1. ast          — generated .py parses without SyntaxError
   2. signatures   — return-type annotations match shapes.json contracts
-  3. idempotency  — render_module() is deterministic (offline, stub schemas)
-  4. pii          — shapes.json probed_args contain no PII-like values
-  5. roundtrip    — live call returns typed dict (requires creds + non-mutating tool)
+  3. idempotency  — render_module() is deterministic (offline; real schemas when on disk)
+  4. pii          — shapes.json probed_args and resource URI keys contain no PII-like values
+  5. roundtrip    — live call returns typed dict (requires creds + non-mutating tool,
+                    falling back to a shaped resource accessor)
 
 Every result also carries a "versions" stamp (engine + skill ref) so runs stay
 comparable across mcp-client-kit releases.
@@ -80,6 +81,29 @@ _MUTATING_VERBS = {
     "merge",
     "fork",
 }
+
+# shapes.json holds resource entries beside the tool entries (mcp-client-kit >= 0.11.0),
+# keyed by a static URI or a template string instead of a tool name.
+_RESOURCE_KINDS = ("resource", "resource_template")
+
+
+def _is_resource_entry(key: str, entry: Any) -> bool:
+    """Whether a shapes.json entry types a resource accessor rather than a tool.
+
+    Mirrors mcpgen.codegen._is_resource_entry (private there): `kind` decides,
+    falling back to a `:` in the key, since URIs always carry one and MCP tool
+    names should not.
+    """
+    return (isinstance(entry, dict) and entry.get("kind") in _RESOURCE_KINDS) or ":" in key
+
+
+def _split_entries(shapes: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Split shapes.json into (tool entries, resource entries), preserving order."""
+    tools: dict[str, Any] = {}
+    resources: dict[str, Any] = {}
+    for key, entry in shapes.items():
+        (resources if _is_resource_entry(key, entry) else tools)[key] = entry
+    return tools, resources
 
 
 # ── Check 1: AST ──────────────────────────────────────────────────────────────
@@ -161,16 +185,51 @@ def check_signatures(server_py: Path, shapes_json: Path) -> CheckResult:
 # ── Check 3: Idempotency ──────────────────────────────────────────────────────
 
 
-def _idempotency_tools(
-    server: str, shapes_json: Path, shapes_data: dict[str, Any]
-) -> tuple[list[dict[str, Any]], str]:
-    """Tool list to render for the idempotency check, plus a label for the source.
+@dataclass
+class _RenderInput:
+    """Everything render_module() takes from a server's listing, plus a source label."""
+
+    tools: list[dict[str, Any]]
+    # None means "not listed" (a manifest written before resources were tracked),
+    # which render_module treats differently from an empty listing.
+    resources: list[dict[str, Any]] | None
+    resource_templates: list[dict[str, Any]] | None
+    label: str
+
+
+def _manifest_section(
+    payload: dict[str, Any], section: str, key_field: str
+) -> list[dict[str, Any]] | None:
+    """Rebuild a manifest resource section (keyed by URI or template) as a listing.
+
+    The key field is set last for the same reason "name" is on tools: a meta
+    block carrying its own conflicting key must not re-key the entry.
+    """
+    raw = payload.get(section)
+    if not isinstance(raw, dict):
+        return None
+    return [{**meta, key_field: key} for key, meta in raw.items() if isinstance(meta, dict)]
+
+
+def _resource_label(render: _RenderInput) -> str:
+    """Suffix naming the resource listing rendered, empty when there was none."""
+    n_static = len(render.resources or [])
+    n_tpl = len(render.resource_templates or [])
+    if not (n_static or n_tpl):
+        return ""
+    return f" + {n_static} resource(s), {n_tpl} template(s)"
+
+
+def _idempotency_tools(server: str, shapes_json: Path, shapes_data: dict[str, Any]) -> _RenderInput:
+    """Listing to render for the idempotency check, plus a label for the source.
 
     Prefers the real ``tools/list`` payload saved next to the shapes as
     ``<server>.mcpgen.json`` — parameter rendering, ``Literal[...]`` enum emission
     and default ordering only get exercised when the schemas carry actual
-    properties. Falls back to property-less stubs when that file is missing, and
-    reports which input was used so a degraded run is visible in result.json.
+    properties. The same manifest carries the ``resources`` and
+    ``resource_templates`` sections, so resource accessors are rendered too.
+    Falls back to property-less stubs when that file is missing, and reports which
+    input was used so a degraded run is visible in result.json.
     """
     mcpgen_json = shapes_json.parent / f"{server}.mcpgen.json"
     degraded: str
@@ -184,19 +243,28 @@ def _idempotency_tools(
             payload = None
 
         raw_tools = payload.get("tools") if isinstance(payload, dict) else None
-        if isinstance(raw_tools, dict) and raw_tools:
+        if isinstance(payload, dict) and isinstance(raw_tools, dict) and raw_tools:
             # "name" is set last so a payload that carries its own conflicting
             # "name" key cannot rename the tool out from under the shapes.
             tools = [
                 {**spec, "name": name} for name, spec in raw_tools.items() if isinstance(spec, dict)
             ]
             if tools:
-                label = f"real tool schemas from {mcpgen_json.name}"
+                render = _RenderInput(
+                    tools=tools,
+                    resources=_manifest_section(payload, "resources", "uri"),
+                    resource_templates=_manifest_section(
+                        payload, "resource_templates", "uriTemplate"
+                    ),
+                    label="",
+                )
+                label = f"real tool schemas from {mcpgen_json.name}" + _resource_label(render)
                 dropped = len(raw_tools) - len(tools)
                 if dropped:
                     # Silently skipping these would overstate what the check covered.
                     label += f" ({dropped} malformed tool spec(s) skipped)"
-                return tools, label
+                render.label = label
+                return render
             degraded = f"{mcpgen_json.name} present but unusable (no dict-valued tool specs)"
         else:
             # payload is None only when the read/parse above already set `degraded`.
@@ -204,10 +272,27 @@ def _idempotency_tools(
                 what = "empty 'tools' mapping" if raw_tools == {} else "no 'tools' mapping"
                 degraded = f"{mcpgen_json.name} present but unusable ({what})"
 
+    tool_entries, resource_entries = _split_entries(shapes_data)
     stub_tools = [
-        {"name": k, "inputSchema": {"type": "object", "properties": {}}} for k in shapes_data.keys()
+        {"name": k, "inputSchema": {"type": "object", "properties": {}}} for k in tool_entries
     ]
-    return stub_tools, f"stub schemas only — {degraded}"
+    # A resource entry stands in for its own listing: an untagged one is taken as
+    # static, the kind codegen applies it to first.
+    stub_templates = [
+        {"uriTemplate": k}
+        for k, e in resource_entries.items()
+        if isinstance(e, dict) and e.get("kind") == "resource_template"
+    ]
+    template_keys = {t["uriTemplate"] for t in stub_templates}
+    stub_statics = [{"uri": k} for k in resource_entries if k not in template_keys]
+    render = _RenderInput(
+        tools=stub_tools,
+        resources=stub_statics or None,
+        resource_templates=stub_templates or None,
+        label="",
+    )
+    render.label = f"stub schemas only — {degraded}" + _resource_label(render)
+    return render
 
 
 def check_idempotency(server: str, shapes_json: Path) -> CheckResult:
@@ -226,16 +311,23 @@ def check_idempotency(server: str, shapes_json: Path) -> CheckResult:
     except (OSError, json.JSONDecodeError) as e:
         return skip_("idempotency", f"Could not load shapes.json: {e}")
 
-    tools, source = _idempotency_tools(server, shapes_json, shapes_data)
+    render = _idempotency_tools(server, shapes_json, shapes_data)
+    kwargs: dict[str, Any] = {"shapes": shapes_data}
+    # Pass the resource listings only when the input tracks them, so a manifest
+    # written before 0.11.0 renders through exactly the call those engines accept.
+    if render.resources is not None:
+        kwargs["resources"] = render.resources
+    if render.resource_templates is not None:
+        kwargs["resource_templates"] = render.resource_templates
 
     try:
-        result1 = codegen.render_module(server, tools, shapes=shapes_data)
-        result2 = codegen.render_module(server, tools, shapes=shapes_data)
+        result1 = codegen.render_module(server, render.tools, **kwargs)
+        result2 = codegen.render_module(server, render.tools, **kwargs)
     except Exception as e:  # noqa: BLE001
         return fail_("idempotency", f"render_module raised: {e}")
 
     if result1 == result2:
-        return pass_("idempotency", f"offline determinism check ({source})")
+        return pass_("idempotency", f"offline determinism check ({render.label})")
     return fail_(
         "idempotency",
         "render_module() produced different output on two calls (non-determinism bug)",
@@ -334,7 +426,12 @@ def _scan_for_pii(
 
 
 def check_pii(shapes_json: Path) -> CheckResult:
-    """Scan probed_args in shapes.json for PII-like values."""
+    """Scan probed_args, and resource entry keys, in shapes.json for PII-like values.
+
+    `merge` scrubs probed_args but leaves a resource entry's key alone — changing
+    it would break codegen's match — so a static URI that embeds a personal id
+    reaches the committed shapes.json verbatim. This check is the only gate on it.
+    """
     try:
         shapes: dict[str, Any] = json.loads(shapes_json.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
@@ -342,6 +439,8 @@ def check_pii(shapes_json: Path) -> CheckResult:
 
     findings: list[tuple[str, str, str]] = []
     for tool_name, shape in shapes.items():
+        if _is_resource_entry(tool_name, shape):
+            _scan_for_pii(tool_name, tool_name, "<key>", findings)
         probed_args = shape.get("probed_args", {})
         _scan_for_pii(tool_name, probed_args, "", findings)
 
@@ -433,17 +532,74 @@ def _call_with_retry(fn: Any, caller: Any, probed_args: dict[str, Any]) -> tuple
     raise AssertionError("unreachable")  # pragma: no cover
 
 
+_ACCESSOR_LABELS = {"resource": "Resource: ", "resource_template": "Resource template: "}
+
+
+def _find_accessor(src: str, key: str, kind: Any) -> tuple[str, dict[str, str]] | None:
+    """Locate the generated accessor for a resource entry, by its docstring.
+
+    codegen names accessors from the URI and de-duplicates them against tools, so
+    the name cannot be derived from the key alone. Every accessor's docstring
+    carries a stable `Resource: <uri>` or `Resource template: <template>` line
+    instead — the same line generate-mcp-runner finds them by. An entry with no
+    `kind` matches either label, as codegen applies it to either.
+
+    Returns the function name and a map from the template's raw variable names to
+    the accessor's keyword parameters, read from its `_expand_uri(tpl, {...})`
+    call: codegen renames variables that are not usable identifiers
+    (`unit.type` -> `unit_type`), and shapes.json keys them by the raw name.
+    """
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return None
+    labels = (
+        [_ACCESSOR_LABELS[kind]] if kind in _ACCESSOR_LABELS else list(_ACCESSOR_LABELS.values())
+    )
+    wanted = {label + key for label in labels}
+    for node in tree.body:
+        if not isinstance(node, ast.AsyncFunctionDef):
+            continue
+        doc = ast.get_docstring(node) or ""
+        if not wanted.intersection(line.strip() for line in doc.splitlines()):
+            continue
+        params: dict[str, str] = {}
+        for call in ast.walk(node):
+            if (
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Name)
+                and call.func.id == "_expand_uri"
+                and len(call.args) >= 2
+                and isinstance(call.args[1], ast.Dict)
+            ):
+                for k, v in zip(call.args[1].keys, call.args[1].values, strict=True):
+                    if (
+                        isinstance(k, ast.Constant)
+                        and isinstance(k.value, str)
+                        and isinstance(v, ast.Name)
+                    ):
+                        params[k.value] = v.id
+        return node.name, params
+    return None
+
+
 def check_roundtrip(spec: ServerSpec, server_dir: Path, shapes_json: Path) -> CheckResult:
-    """Live call: find a shaped non-mutating tool, call it, verify typed return."""
+    """Live call: find a shaped non-mutating tool, call it, verify typed return.
+
+    Tools come first. Only when no tool qualifies does a shaped resource entry
+    stand in, read live through its generated `read_*` accessor.
+    """
     try:
         shapes: dict[str, Any] = json.loads(shapes_json.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
         return skip_("roundtrip", f"Could not load shapes.json: {e}")
 
+    tool_shapes, resource_shapes = _split_entries(shapes)
+
     # Find a shaped, non-mutating tool
     candidate_name: str | None = None
     candidate_shape: dict[str, Any] | None = None
-    for tool_name, shape in shapes.items():
+    for tool_name, shape in tool_shapes.items():
         # An inconclusive probe invalidates every reading of that shape, including
         # a return_model inferred from an error body, so it must never be
         # replayed live. Note this check is deliberately narrower than the one in
@@ -457,6 +613,17 @@ def check_roundtrip(spec: ServerSpec, server_dir: Path, shapes_json: Path) -> Ch
             candidate_name = tool_name
             candidate_shape = shape
             break
+
+    # Fallback: a shaped resource. Reading one never changes the server, so there
+    # is no mutating classification to apply; the inconclusive rule still holds.
+    is_resource = False
+    if candidate_name is None:
+        for key, shape in resource_shapes.items():
+            if shape.get("_probe_status") == "inconclusive":
+                continue
+            if shape.get("return_model") is not None:
+                candidate_name, candidate_shape, is_resource = key, shape, True
+                break
 
     if candidate_name is None or candidate_shape is None:
         # Distinguish "nothing to replay by design" from a real coverage gap:
@@ -476,7 +643,8 @@ def check_roundtrip(spec: ServerSpec, server_dir: Path, shapes_json: Path) -> Ch
                 f"probe_inconclusive: {n} tool(s) had no observable success "
                 f"payload — shapes unknown: {names}",
             )
-        if any(shape.get("return_model") is not None for shape in shapes.values()):
+        # A shaped resource would have been picked above, so only tools remain here.
+        if any(shape.get("return_model") is not None for shape in tool_shapes.values()):
             return skip_("roundtrip", "only_mutating_shaped_tools")
         return skip_("roundtrip", "no_shaped_tool_by_design")
 
@@ -537,10 +705,22 @@ def check_roundtrip(spec: ServerSpec, server_dir: Path, shapes_json: Path) -> Ch
     except Exception as e:  # noqa: BLE001
         return fail_("roundtrip", f"exec of generated module failed: {e}")
 
-    # Find the function corresponding to candidate_name
-    # Tool names may be sanitized — try direct name first, then sanitized form
-    fn = ns.get(candidate_name)
-    if fn is None:
+    accessor_params: dict[str, str] = {}
+    if is_resource:
+        found = _find_accessor(src, candidate_name, candidate_shape.get("kind"))
+        if found is None:
+            return skip_(
+                "roundtrip",
+                f"resource accessor for '{candidate_name}' not found in generated module",
+            )
+        fn_name, accessor_params = found
+        fn = ns.get(fn_name)
+    else:
+        # Find the function corresponding to candidate_name
+        # Tool names may be sanitized — try direct name first, then sanitized form
+        fn_name = candidate_name
+        fn = ns.get(candidate_name)
+    if fn is None and not is_resource:
         # Try sanitizing the name (replicating codegen.sanitize logic)
         sanitized = re.sub(r"\W", "_", candidate_name)
         if not sanitized or sanitized[0].isdigit():
@@ -554,7 +734,7 @@ def check_roundtrip(spec: ServerSpec, server_dir: Path, shapes_json: Path) -> Ch
     if fn is None or not callable(fn):
         return skip_(
             "roundtrip",
-            f"function '{candidate_name}' not found in generated module namespace",
+            f"function '{fn_name}' not found in generated module namespace",
         )
 
     probed_args = candidate_shape.get("probed_args", {})
@@ -583,6 +763,16 @@ def check_roundtrip(spec: ServerSpec, server_dir: Path, shapes_json: Path) -> Ch
             pass  # unreadable sidecar — fall through to placeholder guard
     if any(isinstance(v, str) and _is_placeholder(v) for v in probed_args.values()):
         return skip_("roundtrip", "probed_args_contain_placeholders")
+    if is_resource:
+        # Resource args are keyed by the template's raw variable names; the
+        # accessor takes codegen's (possibly renamed) keyword parameters.
+        unmapped = sorted(k for k in probed_args if k not in accessor_params)
+        if unmapped:
+            return skip_(
+                "roundtrip",
+                f"resource_args_unmappable: accessor '{fn_name}' has no parameter for {unmapped!r}",
+            )
+        probed_args = {accessor_params[k]: v for k, v in probed_args.items()}
     return_model: str = candidate_shape["return_model"]
     return_container: str | None = candidate_shape.get("return_container")
     expected_fields: dict[str, Any] = candidate_shape.get("fields", {})
@@ -627,7 +817,10 @@ def check_roundtrip(spec: ServerSpec, server_dir: Path, shapes_json: Path) -> Ch
                     f"result dict has none of the expected fields {list(expected_fields.keys())!r}",
                 )
 
-    detail = f"live call to '{candidate_name}' returned typed result"
+    if is_resource:
+        detail = f"live read of resource '{candidate_name}' via '{fn_name}' returned typed result"
+    else:
+        detail = f"live call to '{candidate_name}' returned typed result"
     if attempts > 1:
         # Keep the flakiness visible without letting it change the verdict.
         detail += f" (succeeded on attempt {attempts})"
@@ -638,16 +831,24 @@ def check_roundtrip(spec: ServerSpec, server_dir: Path, shapes_json: Path) -> Ch
 
 
 def _compute_modes_hit(shapes: dict[str, Any] | None) -> list[str]:
-    """Determine which eval modes are exercised by the shapes."""
+    """Determine which eval modes are exercised by the shapes.
+
+    Modes A–D describe tool wrappers; resource entries only ever add R (a typed
+    resource accessor). A blob resource stays untyped by design and adds nothing.
+    """
     if shapes is None:
         return []
 
+    tool_shapes, resource_shapes = _split_entries(shapes)
     modes: set[str] = set()
 
-    if any(s.get("return_model") is None for s in shapes.values()):
+    if any(s.get("return_model") is not None for s in resource_shapes.values()):
+        modes.add("R")
+
+    if any(s.get("return_model") is None for s in tool_shapes.values()):
         modes.add("A")
 
-    for shape in shapes.values():
+    for shape in tool_shapes.values():
         return_model = shape.get("return_model")
         return_container = shape.get("return_container")
         if return_model is not None:
