@@ -75,7 +75,7 @@ Use skeletons in `report-templates.md` (this directory).
 
 | Component | Owner |
 |---|---|
-| `mcpgen codegen / list / probe / merge` CLI | **mcp-client-kit** |
+| `mcpgen codegen / list / probe / merge / read` CLI (incl. `list --resources`, `probe --resource`) | **mcp-client-kit** |
 | `generate-mcp-wrappers` SKILL.md guidance | **mcp-client-kit** |
 | `generate-mcp-runner` SKILL.md guidance (run.py quality) | **mcp-client-kit** |
 | `eval-kit verify / report / gen-config` | **eval-kit** |

@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from eval_harness.check_artifacts import (
     check_artifacts,
     check_file_set,
+    check_home_paths,
     check_manifest,
     check_report_current,
     check_stamps,
@@ -162,6 +163,32 @@ def test_home_path_in_result_json_is_a_violation(repo: Path) -> None:
 
     assert [v.check for v in violations] == ["stamp"]
     assert "contains a home path" in violations[0].message
+
+
+def test_home_path_in_a_resource_shapes_key_is_a_violation(repo: Path) -> None:
+    """merge never scrubs a shapes key, and a static resource's URI is one."""
+    shapes = {"file:///Users/someone/notes.txt": {"kind": "resource", "return_model": None}}
+    (repo / "eval" / "time" / "time.shapes.json").write_text(json.dumps(shapes))
+
+    violations = check_home_paths(repo, tracked_eval_files(repo), "eval")
+
+    assert [v.check for v in violations] == ["home_path"]
+    assert "time.shapes.json" in violations[0].message
+
+
+def test_home_path_in_session_overview_is_a_violation(repo: Path) -> None:
+    (repo / "eval" / "time" / "session-overview.md").write_text("ran from /home/someone/src\n")
+
+    violations = check_artifacts(repo)
+
+    assert [v.check for v in violations] == ["home_path"]
+
+
+def test_result_json_home_path_is_reported_once(repo: Path) -> None:
+    """result.json belongs to the stamp check; home_path must not report it again."""
+    _rewrite_result(repo, skill_path="/Users/someone/src/mcp-client-kit")
+
+    assert check_home_paths(repo, tracked_eval_files(repo), "eval") == []
 
 
 def test_missing_versions_block_is_a_violation(repo: Path) -> None:

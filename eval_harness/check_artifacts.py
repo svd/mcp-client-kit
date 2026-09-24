@@ -13,6 +13,9 @@ The checks:
 - `file_set`    — every server folder commits exactly the five allowed files.
 - `stamp`       — every `result.json` carries a well-formed `versions` block and
                   no home path, since it is committed and must not name a user.
+- `home_path`   — no other committed eval file names a home path either. The
+                  shapes key of a static resource is committed unscrubbed, so a
+                  URI such as `file:///Users/...` would otherwise land in git.
 - `manifest`    — `servers/servers.toml` still parses.
 - `report`      — `doc/EVAL_REPORT.md` is not stale with respect to the
                   committed `result.json` files.
@@ -131,6 +134,33 @@ def check_stamps(repo_root: Path, folders: dict[str, set[str]], base_dir: str) -
     return violations
 
 
+def check_home_paths(
+    repo_root: Path, folders: dict[str, set[str]], base_dir: str
+) -> list[Violation]:
+    """No committed eval file besides result.json names a machine-specific home path.
+
+    result.json is covered by check_stamps. The rest matter because merge scrubs
+    probed_args but never a shapes key, and a static resource's URI is its key.
+    """
+    violations: list[Violation] = []
+    for server in sorted(folders):
+        for name in sorted(folders[server] - {"result.json"}):
+            path = repo_root / base_dir / server / name
+            try:
+                raw = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue  # Deleted or binary: nothing a user name could hide in here.
+            for marker in _HOME_PATH_MARKERS:
+                if marker in raw:
+                    violations.append(
+                        Violation(
+                            "home_path", f"{server}: {name} contains a home path ({marker!r})"
+                        )
+                    )
+                    break
+    return violations
+
+
 def check_manifest(manifest_path: Path) -> list[Violation]:
     """servers.toml still parses through the loader the harness uses."""
     from eval_harness.manifest import load_manifest
@@ -197,6 +227,7 @@ def check_artifacts(
     folders = tracked_eval_files(repo_root, base_dir)
     violations = check_file_set(folders)
     violations += check_stamps(repo_root, folders, base_dir)
+    violations += check_home_paths(repo_root, folders, base_dir)
     violations += check_manifest(repo_root / manifest)
     violations += check_report_current(repo_root, base_dir, repo_root / report)
     return violations
