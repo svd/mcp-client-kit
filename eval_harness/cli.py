@@ -139,6 +139,36 @@ def cmd_check_artifacts(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_supports_engine(args: argparse.Namespace) -> int:
+    """eval-kit supports-engine"""
+    from eval_harness.versions import (  # noqa: PLC0415
+        SUPPORTED_ENGINE_FLOOR,
+        engine_supported,
+        engine_version,
+    )
+
+    version = args.version or engine_version()
+    if version is None:
+        print("❌ no engine version given and mcp-client-kit is not installed", file=sys.stderr)
+        return 1
+    if engine_supported(version):
+        print(f"✅ engine {version} is supported (floor {SUPPORTED_ENGINE_FLOOR})")
+        return 0
+    from packaging.version import InvalidVersion, Version  # noqa: PLC0415
+
+    try:
+        Version(version)
+    except InvalidVersion:
+        print(f"❌ {version!r} is not a PEP 440 version", file=sys.stderr)
+        return 1
+    print(
+        f"❌ engine {version} is below the harness floor {SUPPORTED_ENGINE_FLOOR}: "
+        "no sample under tests/fixtures/engines/ covers its output format",
+        file=sys.stderr,
+    )
+    return 1
+
+
 # ── Parser ────────────────────────────────────────────────────────────────────
 
 
@@ -235,6 +265,18 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Report path relative to the root (default: doc/EVAL_REPORT.md).",
     )
 
+    # --- supports-engine ---
+    p_supports = sub.add_parser(
+        "supports-engine",
+        help="Exit 0 if the harness supports output from an engine version, 1 otherwise.",
+    )
+    p_supports.add_argument(
+        "version",
+        nargs="?",
+        default=None,
+        help="Engine version to check (default: the installed mcp-client-kit).",
+    )
+
     return parser
 
 
@@ -250,6 +292,7 @@ def main(argv: list[str] | None = None) -> None:
         "report": cmd_report,
         "gen-config": cmd_gen_config,
         "check-artifacts": cmd_check_artifacts,
+        "supports-engine": cmd_supports_engine,
     }
 
     handler = dispatch[args.command]

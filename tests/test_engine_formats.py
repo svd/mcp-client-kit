@@ -25,7 +25,7 @@ from eval_harness.verify import (
     check_pii,
     check_signatures,
 )
-from eval_harness.versions import engine_version
+from eval_harness.versions import SUPPORTED_ENGINE_FLOOR, engine_supported, engine_version
 
 ENGINES = Path(__file__).parent / "fixtures" / "engines"
 SAMPLES = sorted(p for p in ENGINES.glob("*/*") if p.is_dir())
@@ -97,6 +97,29 @@ def _template_variables(tpl: str) -> set[str]:
     return names
 
 
-def test_sample_folder_names_its_engine() -> None:
+def test_floor_is_backed_by_the_oldest_sample() -> None:
+    """The floor claims support exactly as far back as a sample proves it."""
+    engines = sorted({p.parent.name for p in SAMPLES}, key=Version)
+    assert engines, "no engine samples found"
+    assert engines[0] == SUPPORTED_ENGINE_FLOOR
+
+
+def test_every_sample_engine_is_supported() -> None:
     for sample in SAMPLES:
+        assert engine_supported(sample.parent.name), sample
         assert _expected(sample)["engine"] == sample.parent.name, sample
+
+
+@pytest.mark.parametrize(
+    ("version", "supported"),
+    [
+        ("0.8.0", False),
+        ("0.9.0.dev0", False),
+        (SUPPORTED_ENGINE_FLOOR, True),
+        ("0.9.0", True),
+        ("0.11.0.dev1", True),
+        ("not-a-version", False),
+    ],
+)
+def test_engine_supported(version: str, supported: bool) -> None:
+    assert engine_supported(version) is supported

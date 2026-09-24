@@ -34,6 +34,9 @@ uv run eval-kit gen-config
 
 # Check the committed eval artifacts against the invariants below
 uv run eval-kit check-artifacts
+
+# Exit 1 if the harness does not support an engine version (default: the installed one)
+uv run eval-kit supports-engine 0.9.0
 ```
 
 ## Running evals
@@ -112,7 +115,7 @@ is the committed aggregate output.
 
 ## Key invariants
 
-- **One harness judges every supported engine.** `/rerun-eval-at-version` pins the engine and the skill, never the harness, and the committed corpus mixes engine versions, so HEAD must read every format an engine sample covers. Detect a new engine format from the data — a key, a `kind`, a manifest section — never from the engine version string, and keep the path for data without it byte-identical. Each supported format has a real-output sample under `tests/fixtures/engines/<engine>/` (rules in its README): adopting a new format adds one and leaves the older samples passing unchanged.
+- **One harness judges every supported engine.** `/rerun-eval-at-version` pins the engine and the skill, never the harness, and the committed corpus mixes engine versions, so HEAD must read every format from `SUPPORTED_ENGINE_FLOOR` (`eval_harness/versions.py`) up. Detect a new engine format from the data — a key, a `kind`, a manifest section — never from the engine version string, and keep the path for data without it byte-identical. Each supported format has a real-output sample under `tests/fixtures/engines/<engine>/` (rules in its README): adopting a new format adds one and leaves the older samples passing unchanged; raising the floor deletes the samples below it.
 - `mcp-client-kit` in pyproject.toml is the version under test, in one of two modes: local dev (`[tool.uv.sources]` editable path to `../mcp-client-kit` — current) or a pinned release (`==<X>` plus a plugin worktree at tag `v<X>`). Switch to a release through `/rerun-eval-at-version`, never by hand, so the plugin moves with the engine.
 - The plugin marketplace directory and the installed engine must point at the same checkout. A dev engine against a release skill (or the reverse) produces results attributable to neither.
 - Every `result.json` carries a `versions` stamp (`engine`, `skill_ref`, `skill_path`) from `eval_harness/versions.py`; `report.py` renders it in the report header and flags mixed runs. `skill_path` is home-contracted to `~/...` — `result.json` is committed and must not carry a username.

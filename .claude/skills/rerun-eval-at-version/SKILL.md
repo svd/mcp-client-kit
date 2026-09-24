@@ -50,6 +50,17 @@ git -C ../mcp-client-kit tag --list "v<X>"
 **GATE:** no tag `v<X>` → stop. A PyPI release without a tag means the skill cannot be
 pinned to the same code as the engine, and the run would mix versions.
 
+Then confirm the harness can judge that engine's output:
+
+```bash
+uv run eval-kit supports-engine <X>
+```
+
+**GATE:** exit 1 → stop. `<X>` is below `SUPPORTED_ENGINE_FLOOR`: no sample under
+`tests/fixtures/engines/` covers its output format, so the verifier's verdicts on it are
+unproven. Lowering the floor means adding a sample from that engine first — see the README
+there — not skipping this gate.
+
 **Step 2 — Pin the engine**
 
 Set the exact pin in `pyproject.toml` (`==`, never `>=` — the run must be reproducible) and

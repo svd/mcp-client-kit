@@ -22,11 +22,20 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from packaging.version import InvalidVersion, Version
+
 ENGINE_DISTRIBUTION = "mcp-client-kit"
 MARKETPLACE_NAME = "mcp-client-kit"
 SKILL_REF_ENV = "EVAL_SKILL_REF"
 
 DEFAULT_MARKETPLACES_PATH = Path.home() / ".claude" / "plugins" / "known_marketplaces.json"
+
+# Oldest engine whose output this harness is known to judge correctly: the engine
+# that produced the oldest sample under tests/fixtures/engines/. The harness at HEAD
+# judges every engine from here up — /rerun-eval-at-version pins the engine, never the
+# harness — so lowering this needs a sample from that engine first, and raising it
+# retires the samples below it.
+SUPPORTED_ENGINE_FLOOR = "0.9.0.dev1"
 
 
 def engine_version() -> str | None:
@@ -35,6 +44,19 @@ def engine_version() -> str | None:
         return metadata.version(ENGINE_DISTRIBUTION)
     except metadata.PackageNotFoundError:
         return None
+
+
+def engine_supported(version: str) -> bool:
+    """Whether the harness supports output from engine *version*.
+
+    PEP 440 ordering against SUPPORTED_ENGINE_FLOOR, so a pre-release of a later
+    version clears it. A version that does not parse is not supported: the harness
+    cannot place it relative to any sample it was tested against.
+    """
+    try:
+        return Version(version) >= Version(SUPPORTED_ENGINE_FLOOR)
+    except InvalidVersion:
+        return False
 
 
 def plugin_dir(marketplaces_path: Path | None = None) -> Path | None:

@@ -5,6 +5,10 @@ subfolder: `<engine>/<server>/{<server>.py, <server>.shapes.json, <server>.mcpge
 expected.json}`. `tests/test_engine_formats.py` runs the offline checks (ast, signatures,
 idempotency, pii) and `modes_hit` over every sample and compares them with `expected.json`.
 
+The oldest folder name is `SUPPORTED_ENGINE_FLOOR` in `eval_harness/versions.py`; a test
+keeps the two equal. `eval-kit supports-engine <X>` and `/rerun-eval-at-version` refuse
+engines below it.
+
 ## Samples
 
 | Engine | Server | Format it pins | Provenance |
@@ -28,5 +32,6 @@ element by element against the raw `mcpgen read` payload.
 - **Adopting a new engine format** adds a folder for that engine, and all the older
   folders must still pass unchanged. A change to an older `expected.json` is a change in
   what the harness reports for runs already committed: justify it in the commit.
+- **Raising the floor** deletes the folders below the new floor in the same commit.
 - **No PII.** Shapes are scrubbed as committed eval artifacts are; check manifests for
   home paths and ids before adding them. `*.verify.json` and raw payloads stay out.
