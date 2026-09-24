@@ -237,7 +237,7 @@ before drawing conclusions.
 | Value | Source |
 |---|---|
 | `engine` | `importlib.metadata.version("mcp-client-kit")` |
-| `skill_ref` | `git describe --tags --always --dirty` in the plugin directory |
+| `skill_ref` | `git describe --tags --match 'v[0-9]*' --always --dirty` in the plugin directory (engine tags only: a release commit also carries `plugin-v*`) |
 | `skill_path` | plugin directory from `~/.claude/plugins/known_marketplaces.json` |
 
 `verify.py` writes all three into every `result.json` under `"versions"`; `report.py`

@@ -137,6 +137,21 @@ def test_skill_ref_from_git_tag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert skill_ref(marketplaces_path=path) == "v0.7.0"
 
 
+def test_skill_ref_prefers_engine_tag_over_plugin_tag_on_same_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A release commit carries v<X> and plugin-v<Y>; skill_ref must name v<X>.
+
+    Plain `git describe --tags` picks plugin-v0.5.0 for v0.10.0 in the real repo,
+    which fails rerun-eval-at-version's `skill_ref == v<X>` gates.
+    """
+    monkeypatch.delenv("EVAL_SKILL_REF", raising=False)
+    repo = make_tagged_repo(tmp_path, "v0.10.0")
+    subprocess.run(["git", "tag", "plugin-v0.5.0"], cwd=repo, check=True)
+    path = write_marketplaces(tmp_path, {"installLocation": str(repo)})
+    assert skill_ref(marketplaces_path=path) == "v0.10.0"
+
+
 def test_skill_ref_non_git_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A plugin directory that is not a git checkout → None."""
     monkeypatch.delenv("EVAL_SKILL_REF", raising=False)

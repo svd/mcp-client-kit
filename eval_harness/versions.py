@@ -90,10 +90,16 @@ def plugin_dir(marketplaces_path: Path | None = None) -> Path | None:
 
 
 def _git_describe(repo: Path) -> str | None:
-    """``git describe --tags --always --dirty`` in repo, or None if that fails."""
+    """``git describe`` against engine release tags in repo, or None if that fails.
+
+    ``--match 'v[0-9]*'`` keeps the answer on the engine's own tags. A release
+    tags the same commit ``v<X>`` and ``plugin-v<Y>``, and plain ``--tags`` may
+    name either (``v0.10.0`` describes as ``plugin-v0.5.0``), which would fail
+    every ``skill_ref == v<X>`` gate in /rerun-eval-at-version.
+    """
     try:
         proc = subprocess.run(
-            ["git", "describe", "--tags", "--always", "--dirty"],
+            ["git", "describe", "--tags", "--match", "v[0-9]*", "--always", "--dirty"],
             cwd=repo,
             capture_output=True,
             text=True,
