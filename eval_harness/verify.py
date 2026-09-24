@@ -124,8 +124,142 @@ def check_ast(server_py: Path) -> CheckResult:
 # ── Check 2: Signatures ───────────────────────────────────────────────────────
 
 
+def _sanitize_tool_name(name: str) -> str:
+    """The Python function name codegen gives a tool (replicates codegen.sanitize)."""
+    import keyword  # noqa: PLC0415
+
+    sanitized = re.sub(r"\W", "_", name)
+    if not sanitized or sanitized[0].isdigit():
+        sanitized = "_" + sanitized
+    if keyword.iskeyword(sanitized):
+        sanitized += "_"
+    return sanitized
+
+
+def _normalize_type(expr: str) -> str:
+    """Canonical spelling of a type expression, so `dict[str,int]` equals `dict[str, int]`."""
+    try:
+        return ast.unparse(ast.parse(expr, mode="eval").body)
+    except SyntaxError:
+        return expr
+
+
+@dataclass
+class _ModuleIndex:
+    """Top-level defs and TypedDict models of a generated module, from its AST."""
+
+    # Every def of a name in source order: @overload stubs first, the implementation last.
+    functions: dict[str, list[ast.AsyncFunctionDef | ast.FunctionDef]]
+    # Model name -> {field: normalized type}.
+    models: dict[str, dict[str, str]]
+
+
+def _index_module(tree: ast.Module) -> _ModuleIndex:
+    functions: dict[str, list[ast.AsyncFunctionDef | ast.FunctionDef]] = {}
+    models: dict[str, dict[str, str]] = {}
+    for node in tree.body:
+        if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef)):
+            functions.setdefault(node.name, []).append(node)
+        elif isinstance(node, ast.ClassDef) and any(
+            ast.unparse(base) == "TypedDict" for base in node.bases
+        ):
+            models[node.name] = {
+                stmt.target.id: _normalize_type(ast.unparse(stmt.annotation))
+                for stmt in node.body
+                if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)
+            }
+    return _ModuleIndex(functions, models)
+
+
+def _is_overload(fn: ast.AsyncFunctionDef | ast.FunctionDef) -> bool:
+    return any(ast.unparse(d) in ("overload", "typing.overload") for d in fn.decorator_list)
+
+
+def _model_problem(
+    index: _ModuleIndex, annotation: str, return_model: str, container: Any, fields: Any
+) -> str | None:
+    """Why *annotation* does not return the model a shapes entry declares, or None.
+
+    The model may carry a `_N` suffix: codegen renames a model whose name collides
+    with a different field set and annotates the entry that caused the rename with
+    the new name. The contract is the field set, so that is what is compared.
+    """
+    inner = annotation
+    if container == "list":
+        m = re.fullmatch(r"list\[(.+)\]", annotation)
+        if m is None:
+            return f"returns '{annotation}', expected list[{return_model}]"
+        inner = m.group(1)
+    if not re.fullmatch(rf"{re.escape(return_model)}(_\d+)?", inner):
+        return f"returns '{annotation}', expected model {return_model}"
+    if inner not in index.models:
+        return f"returns '{annotation}' but the module defines no TypedDict {inner}"
+    declared = {k: _normalize_type(v) for k, v in (fields or {}).items() if isinstance(v, str)}
+    if index.models[inner] != declared:
+        return (
+            f"returns {inner}, whose fields {index.models[inner]} differ from "
+            f"the shapes entry's {declared}"
+        )
+    return None
+
+
+def _signature_problems(
+    key: str, shape: dict[str, Any], src: str, index: _ModuleIndex
+) -> list[str]:
+    """Problems with the generated function one shapes entry types."""
+    if _is_resource_entry(key, shape):
+        found = _find_accessor(src, key, shape.get("kind"))
+        fn_name = found[0] if found else None
+    else:
+        fn_name = key if key in index.functions else _sanitize_tool_name(key)
+    defs = index.functions.get(fn_name or "")
+    if not defs:
+        # codegen drops an entry that matches nothing it listed (a retired tool,
+        # a mistyped resource key) and says so only on stderr.
+        return [f"{key}: no generated function — the entry was not applied"]
+
+    impl = defs[-1]
+    impl_ret = ast.unparse(impl.returns) if impl.returns is not None else ""
+    variants = shape.get("variants")
+    if shape.get("discriminator") and isinstance(variants, dict):
+        overload_rets = [ast.unparse(d.returns) for d in defs if _is_overload(d) and d.returns]
+        problems: list[str] = []
+        for value, variant in variants.items():
+            model = variant.get("return_model") if isinstance(variant, dict) else None
+            if model is None:
+                continue
+            reasons = [
+                _model_problem(
+                    index, ret, model, variant.get("return_container"), variant.get("fields")
+                )
+                for ret in overload_rets
+            ]
+            if all(r is not None for r in reasons):
+                problems.append(f"{key}: no @overload returns {model} for variant {value!r}")
+        return problems
+
+    return_model = shape.get("return_model")
+    if return_model is None:
+        if impl_ret != "Any":
+            return [f"{key}: untyped entry, but {fn_name} returns '{impl_ret}' instead of Any"]
+        return []
+    problem = _model_problem(
+        index, impl_ret, return_model, shape.get("return_container"), shape.get("fields")
+    )
+    return [f"{key}: {fn_name} {problem}"] if problem else []
+
+
 def check_signatures(server_py: Path, shapes_json: Path) -> CheckResult:
-    """Verify that return-type annotations in the .py match shapes.json contracts."""
+    """Verify each shapes.json entry against the return annotation of its own function.
+
+    Every entry is matched to the function it types — a tool wrapper by name, a
+    resource accessor by its `Resource:` docstring line — and that function's
+    annotation must name a TypedDict whose fields are the entry's, `list[...]` of
+    one when the entry says so, or `Any` for an untyped entry. Discriminated
+    entries need one @overload per typed variant. Matching per function rather
+    than searching the whole file keeps one entry's annotation from vouching for
+    another's.
+    """
     try:
         source = server_py.read_text(encoding="utf-8")
     except OSError as e:
@@ -146,32 +280,18 @@ def check_signatures(server_py: Path, shapes_json: Path) -> CheckResult:
             f"— shapes unknown: {names}",
         )
 
+    try:
+        index = _index_module(ast.parse(source))
+    except SyntaxError as e:
+        return fail_("signatures", f"module does not parse: {e}")
+
     failures: list[str] = []
-    has_any_return_model = False
-
-    for tool_name, shape in shapes.items():
-        return_model: str | None = shape.get("return_model")
-        return_container: str | None = shape.get("return_container")
-
-        if return_model is not None:
-            has_any_return_model = True
-            if return_container == "list":
-                expected_sig = f"-> list[{return_model}]:"
-            else:
-                expected_sig = f"-> {return_model}:"
-            if expected_sig not in source:
-                failures.append(f"{tool_name}: expected '{expected_sig}' not found in source")
-        else:
-            # null return_model — we expect -> Any: somewhere (at least one)
-            pass
-
-    # If any tool has return_model null, check that "-> Any:" appears at least once
-    has_null_return = any(shape.get("return_model") is None for shape in shapes.values())
-    if has_null_return and "-> Any:" not in source:
-        failures.append("(unshaped tools): expected '-> Any:' in source but not found")
+    for key, shape in shapes.items():
+        if isinstance(shape, dict):
+            failures.extend(_signature_problems(key, shape, source, index))
 
     # Check imports when return models are present
-    if has_any_return_model:
+    if index.models:
         if "from __future__ import annotations" not in source:
             failures.append("missing 'from __future__ import annotations'")
         if "TypedDict" not in source:
@@ -721,15 +841,7 @@ def check_roundtrip(spec: ServerSpec, server_dir: Path, shapes_json: Path) -> Ch
         fn_name = candidate_name
         fn = ns.get(candidate_name)
     if fn is None and not is_resource:
-        # Try sanitizing the name (replicating codegen.sanitize logic)
-        sanitized = re.sub(r"\W", "_", candidate_name)
-        if not sanitized or sanitized[0].isdigit():
-            sanitized = "_" + sanitized
-        import keyword  # noqa: PLC0415
-
-        if keyword.iskeyword(sanitized):
-            sanitized += "_"
-        fn = ns.get(sanitized)
+        fn = ns.get(_sanitize_tool_name(candidate_name))
 
     if fn is None or not callable(fn):
         return skip_(

@@ -9,6 +9,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from eval_harness.manifest import ServerSpec
 from eval_harness.verify import (
+    CheckResult,
     check_ast,
     check_idempotency,
     check_pii,
@@ -1210,3 +1211,142 @@ def test_modes_hit_resources_add_only_r() -> None:
         "search": {"return_model": None},
     }
     assert _compute_modes_hit(mixed) == ["A", "B", "R"]
+
+
+# ---------------------------------------------------------------------------
+# Check 2: Signatures — each entry against its own function
+# ---------------------------------------------------------------------------
+
+_MODULE_COLLISION = '''\
+from __future__ import annotations
+from typing import Any, TypedDict, cast
+from mcpgen.seam import McpCaller, McpResourceReader
+
+class KnowledgeGraph(TypedDict, total=False):
+    entities: list[dict]
+    relations: list[dict]
+
+class KnowledgeGraph_2(TypedDict, total=False):
+    entities: list
+    relations: list
+
+async def read_graph(caller: McpCaller) -> KnowledgeGraph:
+    return cast("KnowledgeGraph", await caller.call(SERVER, "read_graph", {}))
+
+async def read_memory_knowledge_graph(caller: McpResourceReader) -> {ANNOTATION}:
+    """Resource: memory://knowledge-graph"""
+    return await caller.read_resource(SERVER, "memory://knowledge-graph")
+'''
+
+_SHAPES_COLLISION = {
+    "read_graph": {
+        "return_model": "KnowledgeGraph",
+        "fields": {"entities": "list[dict]", "relations": "list[dict]"},
+    },
+    "memory://knowledge-graph": {
+        "kind": "resource",
+        "return_model": "KnowledgeGraph",
+        "fields": {"entities": "list", "relations": "list"},
+    },
+}
+
+
+def _signatures(tmp_path: Path, module: str, shapes: dict) -> CheckResult:
+    (tmp_path / "m.py").write_text(module, encoding="utf-8")
+    (tmp_path / "m.shapes.json").write_text(json.dumps(shapes), encoding="utf-8")
+    return check_signatures(tmp_path / "m.py", tmp_path / "m.shapes.json")
+
+
+def test_check_signatures_accepts_codegen_collision_rename(tmp_path: Path) -> None:
+    """codegen renames a colliding model to Name_2 and annotates the entry that caused it."""
+    module = _MODULE_COLLISION.replace("{ANNOTATION}", "KnowledgeGraph_2")
+    result = _signatures(tmp_path, module, _SHAPES_COLLISION)
+    assert result.status == "pass", result.detail
+
+
+def test_check_signatures_catches_annotation_naming_another_entrys_model(tmp_path: Path) -> None:
+    """The pre-fix engine emitted KnowledgeGraph_2 but annotated -> KnowledgeGraph.
+
+    A whole-file search for '-> KnowledgeGraph:' passed, because the tool's own
+    annotation satisfied it. Per function, the field sets disagree.
+    """
+    module = _MODULE_COLLISION.replace("{ANNOTATION}", "KnowledgeGraph")
+    result = _signatures(tmp_path, module, _SHAPES_COLLISION)
+    assert result.status == "fail"
+    assert "memory://knowledge-graph" in result.detail
+    assert "read_memory_knowledge_graph" in result.detail
+
+
+def test_check_signatures_entry_without_a_function_fails(tmp_path: Path) -> None:
+    shapes = {**_SHAPES_B, "retired_tool": {"return_model": "Gone", "fields": {}}}
+    result = _signatures(tmp_path, _MODULE_B, shapes)
+    assert result.status == "fail"
+    assert "retired_tool: no generated function" in result.detail
+
+
+def test_check_signatures_untyped_entry_must_return_any(tmp_path: Path) -> None:
+    shapes = {**_SHAPES_B, "get_me": {"return_model": None}}
+    result = _signatures(tmp_path, _MODULE_B, shapes)
+    assert result.status == "fail"
+    assert "get_me: untyped entry" in result.detail
+
+
+def test_check_signatures_list_container_is_required(tmp_path: Path) -> None:
+    shapes = {**_SHAPES_B, "get_me": {**_SHAPES_B["get_me"], "return_container": "list"}}
+    result = _signatures(tmp_path, _MODULE_B, shapes)
+    assert result.status == "fail"
+    assert "expected list[User]" in result.detail
+
+
+def test_check_signatures_field_type_spelling_is_normalized(tmp_path: Path) -> None:
+    """`dict[str,int]` in shapes.json and `dict[str, int]` in the class are the same type."""
+    module = _MODULE_B.replace("    id: int", "    id: dict[str, int]")
+    shapes = {
+        **_SHAPES_B,
+        "get_me": {**_SHAPES_B["get_me"], "fields": {"login": "str", "id": "dict[str,int]"}},
+    }
+    result = _signatures(tmp_path, module, shapes)
+    assert result.status == "pass", result.detail
+
+
+_MODULE_DISC = """\
+from __future__ import annotations
+from typing import Any, Literal, TypedDict, overload
+from mcpgen.seam import McpCaller
+
+class Product(TypedDict, total=False):
+    sku: str
+
+class Api(TypedDict, total=False):
+    path: str
+
+@overload
+async def avail(caller: McpCaller, *, kind: Literal['product']) -> Product: ...
+
+@overload
+async def avail(caller: McpCaller, *, kind: Literal['api']) -> {API_RET}: ...
+
+async def avail(caller: McpCaller, *, kind: str) -> Product | Api:
+    return await caller.call(SERVER, "avail", {"kind": kind})
+"""
+
+_SHAPES_DISC = {
+    "avail": {
+        "discriminator": "kind",
+        "variants": {
+            "product": {"return_model": "Product", "fields": {"sku": "str"}},
+            "api": {"return_model": "Api", "fields": {"path": "str"}},
+        },
+    }
+}
+
+
+def test_check_signatures_discriminator_overload_per_variant(tmp_path: Path) -> None:
+    result = _signatures(tmp_path, _MODULE_DISC.replace("{API_RET}", "Api"), _SHAPES_DISC)
+    assert result.status == "pass", result.detail
+
+
+def test_check_signatures_discriminator_missing_variant_overload(tmp_path: Path) -> None:
+    result = _signatures(tmp_path, _MODULE_DISC.replace("{API_RET}", "Any"), _SHAPES_DISC)
+    assert result.status == "fail"
+    assert "no @overload returns Api for variant 'api'" in result.detail
