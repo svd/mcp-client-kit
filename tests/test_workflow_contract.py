@@ -136,3 +136,31 @@ def test_every_template_placeholder_is_substituted() -> None:
         assert f"{{\\{{{name}\\}}}}" in workflow or f"\\{{\\{{{name}\\}}\\}}" in workflow, (
             f"{placeholder} is in the template but never substituted by the workflow"
         )
+
+
+def test_data_layout_matches_paths_module() -> None:
+    """run-eval.js derives data paths from --data-root with the same layout as paths.py.
+
+    If the two drift, the workflow writes artifacts where `eval-kit --data-root`
+    never looks, and verify/report silently see an empty corpus.
+    """
+    from eval_harness import paths
+
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    for rel in (paths.BASE_DIR, paths.MANIFEST, paths.REPORT, paths.MCP_CONFIG, paths.FIXES_DIR):
+        assert f"dataPath('{rel}')" in workflow, f"{rel} is not derived from the data root"
+
+
+def test_no_data_path_bypasses_the_data_root() -> None:
+    """A literal data path in a prompt ignores --data-root and splits a run across trees."""
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    template = TEMPLATE.read_text(encoding="utf-8")
+    for literal in ("servers/servers.toml", "doc/EVAL_REPORT.md", "'.mcp.eval.json'"):
+        assert workflow.count(literal) <= 1, f"{literal} used outside its dataPath() line"
+    assert not re.search(r"(?<![\w-])eval/(\$\{|\.prev|\*|_synthesis)", workflow)
+    assert "uv run eval-kit " not in workflow.replace("'uv run eval-kit'", "").replace(
+        "`uv run eval-kit --data-root ${DATA_ROOT}`", ""
+    )
+    assert "eval/{{SERVER_NAME}}" not in template
+    assert "servers/servers.toml" not in template
+    assert "MCPGEN_SERVERS=.mcp.eval.json" not in template

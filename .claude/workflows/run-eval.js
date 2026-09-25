@@ -36,19 +36,50 @@ if (args === undefined || args === null) {
 
 // args may arrive as JSON string if the caller serialized it,
 // or as a bare server name / space-/comma-separated list from a slash command.
-let resolvedArgs = args
-if (typeof resolvedArgs === 'string' && resolvedArgs !== 'all') {
-  try { resolvedArgs = JSON.parse(resolvedArgs) } catch(e) {}
-  if (typeof resolvedArgs === 'string' && resolvedArgs !== 'all') {
-    resolvedArgs = resolvedArgs.trim().split(/[\s,]+/).filter(Boolean)
+let tokens = args
+if (typeof tokens === 'string') {
+  try { tokens = JSON.parse(tokens) } catch(e) {}
+  if (typeof tokens === 'string') {
+    tokens = tokens.trim().split(/[\s,]+/).filter(Boolean)
   }
 }
+if (!Array.isArray(tokens)) {
+  throw new Error('args must be a server name array (e.g. ["github", "time"]) or "all"')
+}
 
-log('Generating .mcp.eval.json from servers.toml…')
+// `--data-root <dir>` moves every data path (manifest, eval folders, report, MCP config)
+// under <dir>, which may be a separate git repository. The layout under the root mirrors
+// eval_harness/paths.py; tests/test_workflow_contract.py keeps the two in step.
+let DATA_ROOT = '.'
+const names = []
+for (let i = 0; i < tokens.length; i++) {
+  const token = String(tokens[i])
+  if (token === '--data-root') DATA_ROOT = String(tokens[++i] ?? '')
+  else if (token.startsWith('--data-root=')) DATA_ROOT = token.slice('--data-root='.length)
+  else names.push(token)
+}
+DATA_ROOT = DATA_ROOT.replace(/\/+$/, '') || '.'
+// The root is spliced into shell commands, so admit plain path characters only.
+if (!/^[A-Za-z0-9._\/-]+$/.test(DATA_ROOT)) {
+  throw new Error(`--data-root must be a plain path, got ${JSON.stringify(DATA_ROOT)}`)
+}
+const resolvedArgs = names.length === 1 && names[0] === 'all' ? 'all' : names
+
+// The default root reproduces the historical strings exactly.
+const dataPath = (rel) => (DATA_ROOT === '.' ? rel : `${DATA_ROOT}/${rel}`)
+const EVAL_DIR   = dataPath('eval')
+const MANIFEST   = dataPath('servers/servers.toml')
+const REPORT     = dataPath('doc/EVAL_REPORT.md')
+const MCP_CONFIG = dataPath('.mcp.eval.json')
+const FIXES_DIR  = dataPath('doc')
+const EVAL_KIT   = DATA_ROOT === '.' ? 'uv run eval-kit' : `uv run eval-kit --data-root ${DATA_ROOT}`
+if (DATA_ROOT !== '.') log(`Data root: ${DATA_ROOT}`)
+
+log(`Generating ${MCP_CONFIG} from ${MANIFEST}…`)
 const genConfig = await agent(
   'Run these three commands and report results:\n' +
   '1. `pwd` — capture the absolute working directory path\n' +
-  '2. `uv run eval-kit gen-config`\n' +
+  `2. \`${EVAL_KIT} gen-config\`\n` +
   '3. `uuidgen` — a fresh unique id for this workflow run\n' +
   'Return the absolute path from pwd as project_root, whether gen-config succeeded, and the ' +
   'uuidgen output verbatim as run_nonce.',
@@ -66,6 +97,9 @@ const genConfig = await agent(
     },
   }
 )
+if (!genConfig.gen_config_ok) {
+  throw new Error(`${EVAL_KIT} gen-config failed — check ${MANIFEST}`)
+}
 const PROJECT_ROOT = genConfig.project_root
 // Claude Code stores a project's sessions under ~/.claude/projects/<slug>, where the slug is
 // the absolute project path with every non-alphanumeric character replaced by a dash. The
@@ -87,7 +121,7 @@ const PROJECT_SLUG = PROJECT_ROOT.trim().replace(/\/+$/, '').replace(/[^a-zA-Z0-
 
 log('Loading servers manifest…')
 const manifestAgent = await agent(
-  'Read servers/servers.toml and return a JSON object with a "servers" array. Each item: {name, transport, launch, auth, auth_notes, seed}. For seed: the entry\'s "seed" array verbatim, or [] when the entry has no seed field. For auth_notes: if auth starts with "bearer:" write "Set ' + 'ENV_VAR=<token>" (use the actual env var name from the auth field); if auth is "oauth" write "Run: mcpgen login <server>"; if auth is "none" write "No auth required.".',
+  'Read ' + MANIFEST + ' and return a JSON object with a "servers" array. Each item: {name, transport, launch, auth, auth_notes, seed}. For seed: the entry\'s "seed" array verbatim, or [] when the entry has no seed field. For auth_notes: if auth starts with "bearer:" write "Set ' + 'ENV_VAR=<token>" (use the actual env var name from the auth field); if auth is "oauth" write "Run: mcpgen login <server>"; if auth is "none" write "No auth required.".',
   {
     label: 'load-manifest',
     model: MODELS.mechanical,
@@ -133,7 +167,7 @@ if (resolvedArgs === 'all') {
 }
 
 if (servers.length === 0) {
-  throw new Error('No matching servers found. Check args and servers.toml.')
+  throw new Error(`No matching servers found. Check args and ${MANIFEST}.`)
 }
 
 // ── Load agent prompt template ───────────────────────────────────────────────
@@ -162,11 +196,11 @@ const results = await pipeline(
     // copy of uncommitted artifacts and the local-only verify.json.
     const archive = await agent(
       `Run exactly this in the project root, then report:
-if [ -d eval/${server.name} ] && [ -n "$(ls -A eval/${server.name})" ]; then
-  mkdir -p eval/.prev/${RUN_NONCE} && mv eval/${server.name} eval/.prev/${RUN_NONCE}/${server.name} &&
-  echo "ARCHIVED eval/.prev/${RUN_NONCE}/${server.name}"
+if [ -d ${EVAL_DIR}/${server.name} ] && [ -n "$(ls -A ${EVAL_DIR}/${server.name})" ]; then
+  mkdir -p ${EVAL_DIR}/.prev/${RUN_NONCE} && mv ${EVAL_DIR}/${server.name} ${EVAL_DIR}/.prev/${RUN_NONCE}/${server.name} &&
+  echo "ARCHIVED ${EVAL_DIR}/.prev/${RUN_NONCE}/${server.name}"
 fi
-mkdir -p eval/${server.name} && ls -A eval/${server.name} | wc -l
+mkdir -p ${EVAL_DIR}/${server.name} && ls -A ${EVAL_DIR}/${server.name} | wc -l
 Return archived_to: the path printed after "ARCHIVED", or "" if no ARCHIVED line was printed. Return entries_left: the number printed last.`,
       {
         label: `archive:${server.name}`,
@@ -183,7 +217,7 @@ Return archived_to: the path printed after "ARCHIVED", or "" if no ARCHIVED line
       }
     )
     if (archive?.entries_left !== 0) {
-      throw new Error(`eval/${server.name}/ is not empty after archiving (${JSON.stringify(archive)})`)
+      throw new Error(`${EVAL_DIR}/${server.name}/ is not empty after archiving (${JSON.stringify(archive)})`)
     }
     if (archive.archived_to) log(`[${server.name}] Previous artifacts archived to ${archive.archived_to}`)
     log(`[${server.name}] Starting generate stage…`)
@@ -191,6 +225,9 @@ Return archived_to: the path printed after "ARCHIVED", or "" if no ARCHIVED line
     const prompt = promptTemplate
       .replace(/\{\{PROJECT_ROOT\}\}/g, PROJECT_ROOT)
       .replace(/\{\{SERVER_NAME\}\}/g, server.name)
+      .replace(/\{\{EVAL_DIR\}\}/g, EVAL_DIR)
+      .replace(/\{\{MANIFEST\}\}/g, MANIFEST)
+      .replace(/\{\{MCP_CONFIG\}\}/g, MCP_CONFIG)
       .replace(/\{\{TRANSPORT\}\}/g, server.transport)
       .replace(/\{\{LAUNCH\}\}/g, server.launch)
       .replace(/\{\{AUTH\}\}/g, server.auth)
@@ -231,14 +268,14 @@ Return archived_to: the path printed after "ARCHIVED", or "" if no ARCHIVED line
     const verifyRunner = await agent(
       `Do these two steps in the project root (your current working directory):
 
-1. Run: uv run eval-kit verify ${server.name}
+1. Run: ${EVAL_KIT} verify ${server.name}
    Capture its stdout and exit code.
 
 2. Generate the sample runner by invoking the **mcp-client-kit:generate-mcp-runner** skill
    via the Skill tool. Tell the skill:
-   - Artifacts are in eval/${server.name}/ (${server.name}.py, ${server.name}.shapes.json,
+   - Artifacts are in ${EVAL_DIR}/${server.name}/ (${server.name}.py, ${server.name}.shapes.json,
      ${server.name}.verify.json).
-   - Write the runner to eval/${server.name}/run.py.
+   - Write the runner to ${EVAL_DIR}/${server.name}/run.py.
    - Transport ${server.transport}, auth ${server.auth}, launch/URL: ${server.launch}.
    - Read-only tools and resource accessors only (reading a resource never changes the
      server); do NOT auto-run the generated script.
@@ -249,7 +286,7 @@ Return archived_to: the path printed after "ARCHIVED", or "" if no ARCHIVED line
 
 Return a JSON object with these fields:
 - verified: true if verify exited 0, false otherwise
-- runner_generated: true only if eval/${server.name}/run.py was written by this invocation and is statically valid, false otherwise
+- runner_generated: true only if ${EVAL_DIR}/${server.name}/run.py was written by this invocation and is statically valid, false otherwise
 - verify_output: the stdout from the verify command (first 500 chars)`,
       {
         label: `verify:${server.name}`,
@@ -295,7 +332,7 @@ Return a JSON object with these fields:
 5. Exactly one file must remain: the generate transcript. Do not rank candidates by
    modification time and do not guess — the run id in step 2 already pins the correct run,
    so anything left over is a genuine ambiguity. If ZERO remain, STOP: do not widen the
-   search, and do not fall back to files that merely mention \`eval/${server.name}/\` (the
+   search, and do not fall back to files that merely mention \`${EVAL_DIR}/${server.name}/\` (the
    verify agent's transcript matches that too, and analyzing it attributes harness actions to
    the skill under test). (A \`resumeFromRunId\` continuation reuses the same run id and
    this search spans every session directory in the project, so the original run's generate
@@ -305,13 +342,13 @@ Never ask the agent for its session ID — it cannot know its own transcript pat
 
 **Ground truth — read what exists, predict nothing.** The verify stage has already run for this
 server, so its artifacts are on disk before you start:
-- \`eval/${server.name}/result.json\` — the authoritative verifier outcome. Never describe check
+- \`${EVAL_DIR}/${server.name}/result.json\` — the authoritative verifier outcome. Never describe check
   results from memory or inference; quote this file.
 ${verifyRunner?.runner_generated
-  ? `- \`eval/${server.name}/run.py\` — the sample runner. It is generated by the **harness's** verify
+  ? `- \`${EVAL_DIR}/${server.name}/run.py\` — the sample runner. It is generated by the **harness's** verify
   stage, not by the generate-mcp-wrappers skill, so its absence from the skill run is expected and
   is not a finding.`
-  : `- \`eval/${server.name}/run.py\` was **not** produced: the harness's runner stage failed or was
+  : `- \`${EVAL_DIR}/${server.name}/run.py\` was **not** produced: the harness's runner stage failed or was
   skipped this run. Do not read it and do not invent its contents. Runner generation belongs to the
   harness, not to the generate-mcp-wrappers skill, so record this as a harness-side gap — never as a
   skipped skill step.`}
@@ -322,20 +359,20 @@ Read \`skills/generate-mcp-wrappers/SKILL.md\` under that path and attribute eac
 concrete skill step by reading it, rather than inferring attribution from \`skills_in_context\`.
 
 **Duration.** One run gets one number. Quote the \`Duration\` from the \`## Run Metadata\` block of
-\`eval/${server.name}/session-overview.md\` — the generate agent brackets its whole run with
+\`${EVAL_DIR}/${server.name}/session-overview.md\` — the generate agent brackets its whole run with
 \`date +%s\`, so that value is authoritative. Do not derive a second span from transcript
 timestamps and do not report both.
 
 Use the session-analyzer skill to analyze what happened in the generate-mcp-wrappers skill run for "${server.name}".
-Write the analysis to eval/${server.name}/session-analyzer.md.
+Write the analysis to ${EVAL_DIR}/${server.name}/session-analyzer.md.
 The analysis should cover: tool calls made, stages executed, decisions made, any errors/retries, approximate token usage.
 
 For reference, the verify stage reported: verified=${verifyRunner?.verified}, runner_generated=${verifyRunner?.runner_generated}.
 
-When done, return "DONE: eval/${server.name}/session-analyzer.md written"
+When done, return "DONE: ${EVAL_DIR}/${server.name}/session-analyzer.md written"
 
 If you could not identify the generate transcript with confidence, do NOT analyze any other
-file. Write eval/${server.name}/session-analyzer.md containing only a
+file. Write ${EVAL_DIR}/${server.name}/session-analyzer.md containing only a
 "## Transcript Not Identified" section explaining what you searched and what matched, and
 return "FAILED: transcript not identified for ${server.name}".`
 
@@ -382,13 +419,13 @@ await pipeline(
   completed,
   async ({ server, analyzed }) => {
     await agent(
-      `${analyzed ? '' : `NOTE: the session analysis for this server FAILED — eval/${server.name}/session-analyzer.md is absent or a "Transcript Not Identified" stub. Say so in one sentence in the narrative and do not infer how the skill executed.
+      `${analyzed ? '' : `NOTE: the session analysis for this server FAILED — ${EVAL_DIR}/${server.name}/session-analyzer.md is absent or a "Transcript Not Identified" stub. Say so in one sentence in the narrative and do not infer how the skill executed.
 
 `}Read these two files:
-- eval/${server.name}/session-overview.md
-- eval/${server.name}/result.json
+- ${EVAL_DIR}/${server.name}/session-overview.md
+- ${EVAL_DIR}/${server.name}/result.json
 
-Write a concise 4–8 sentence narrative fragment to eval/${server.name}/narrative.md covering:
+Write a concise 4–8 sentence narrative fragment to ${EVAL_DIR}/${server.name}/narrative.md covering:
 - How many tools the server exposes and how many were probed
 - Which modes were hit and the key reason (e.g. "all tools returned unstructured text → Mode A only")
 - Any notable errors or recovery (one sentence max)
@@ -396,7 +433,7 @@ Write a concise 4–8 sentence narrative fragment to eval/${server.name}/narrati
 - Overall assessment
 
 Do not copy large blocks from session-overview.md — synthesize.
-Return "DONE: eval/${server.name}/narrative.md written" when complete.`,
+Return "DONE: ${EVAL_DIR}/${server.name}/narrative.md written" when complete.`,
       { label: `narrative:${server.name}`, phase: 'Synthesize', model: MODELS.narrative }
     )
   }
@@ -404,7 +441,7 @@ Return "DONE: eval/${server.name}/narrative.md written" when complete.`,
 
 log('Generating cross-server synthesis…')
 await agent(
-  `Read doc/EVAL_REPORT.md (the mechanical matrix) and all eval/*/narrative.md files that exist.
+  `Read ${REPORT} (the mechanical matrix) and all ${EVAL_DIR}/*/narrative.md files that exist.
 
 **Scope rule — no unverified harness claims.** The narratives describe servers, not the harness.
 Any statement about what the eval harness itself does or cannot do (verify.py checks, skip
@@ -412,15 +449,15 @@ reasons, report rendering) must be read out of \`eval_harness/\` source before y
 cited as \`file:line\`. If you cannot cite it, do not write it — a stale harness limitation
 carried over from an earlier run has repeatedly become the report's top "next step" after the
 code was already fixed. Prefer server-side observations; leave harness gaps to
-the dated doc/FIXES-eval-kit-<YYYY-MM-DD>.md reports.
+the dated ${FIXES_DIR}/FIXES-eval-kit-<YYYY-MM-DD>.md reports.
 
-Write a cross-server synthesis to eval/_synthesis.md covering:
+Write a cross-server synthesis to ${EVAL_DIR}/_synthesis.md covering:
 1. **Overall verdict** (1–2 sentences): how well the generate-mcp-wrappers skill performed across all servers
 2. **Mode coverage gaps**: which servers hit only Mode A when richer probing could have yielded B/C; explain why
 3. **Known issues**: recurring errors or patterns across servers
 4. **Next steps**: the 2–3 highest-value improvements to pursue
 
-Keep it under 400 words. Return "DONE: eval/_synthesis.md written" when complete.`,
+Keep it under 400 words. Return "DONE: ${EVAL_DIR}/_synthesis.md written" when complete.`,
   { label: 'synthesize', phase: 'Synthesize', model: MODELS.synthesize }
 )
 
@@ -431,14 +468,14 @@ phase('Report')
 const reportResult = await agent(
   `Run this command in the project root (your current working directory):
 
-  uv run eval-kit report --with-narrative
+  ${EVAL_KIT} report --with-narrative
 
-This generates doc/EVAL_REPORT.md from all result.json files with narrative fragments spliced in.
-Return the first 30 lines of the generated report file at doc/EVAL_REPORT.md.`,
+This generates ${REPORT} from all result.json files with narrative fragments spliced in.
+Return the first 30 lines of the generated report file at ${REPORT}.`,
   { label: 'report', phase: 'Report', model: MODELS.mechanical }
 )
 
-log('Report generated: doc/EVAL_REPORT.md')
+log(`Report generated: ${REPORT}`)
 log(reportResult)
 
 return {
