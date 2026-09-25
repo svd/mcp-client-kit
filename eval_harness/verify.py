@@ -223,15 +223,16 @@ def _signature_problems(
     variants = shape.get("variants")
     if shape.get("discriminator") and isinstance(variants, dict):
         overload_rets = [ast.unparse(d.returns) for d in defs if _is_overload(d) and d.returns]
+        # Codegen reads the container from the entry, never from a variant, and wraps
+        # every overload in it.
+        container = shape.get("return_container")
         problems: list[str] = []
         for value, variant in variants.items():
             model = variant.get("return_model") if isinstance(variant, dict) else None
             if model is None:
                 continue
             reasons = [
-                _model_problem(
-                    index, ret, model, variant.get("return_container"), variant.get("fields")
-                )
+                _model_problem(index, ret, model, container, variant.get("fields"))
                 for ret in overload_rets
             ]
             if all(r is not None for r in reasons):

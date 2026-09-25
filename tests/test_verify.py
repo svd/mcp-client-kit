@@ -1350,3 +1350,21 @@ def test_check_signatures_discriminator_missing_variant_overload(tmp_path: Path)
     result = _signatures(tmp_path, _MODULE_DISC.replace("{API_RET}", "Any"), _SHAPES_DISC)
     assert result.status == "fail"
     assert "no @overload returns Api for variant 'api'" in result.detail
+
+
+_SHAPES_DISC_LIST = {"avail": {**_SHAPES_DISC["avail"], "return_container": "list"}}
+
+
+def test_check_signatures_discriminator_list_container_is_the_entrys(tmp_path: Path) -> None:
+    """Codegen reads `return_container` from the entry and wraps every overload in it."""
+    module = _MODULE_DISC.replace("-> Product: ...", "-> list[Product]: ...").replace(
+        "{API_RET}", "list[Api]"
+    )
+    result = _signatures(tmp_path, module, _SHAPES_DISC_LIST)
+    assert result.status == "pass", result.detail
+
+
+def test_check_signatures_discriminator_list_container_is_required(tmp_path: Path) -> None:
+    result = _signatures(tmp_path, _MODULE_DISC.replace("{API_RET}", "Api"), _SHAPES_DISC_LIST)
+    assert result.status == "fail"
+    assert "no @overload returns Product for variant 'product'" in result.detail
