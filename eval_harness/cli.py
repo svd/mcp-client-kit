@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -67,7 +68,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     verdict_icon = _VERDICT_ICON.get(verdict, "?")
     print(f"\nVerdict: {verdict_icon} {verdict}")
 
-    print(f"Written: eval/{spec.name}/result.json")
+    print(f"Written: {base_dir / spec.name / 'result.json'}")
 
     if verdict == "pass":
         return 0
@@ -169,6 +170,33 @@ def cmd_supports_engine(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_paths(args: argparse.Namespace) -> int:
+    """eval-kit paths"""
+    print(json.dumps(args.data_paths.as_dict(), indent=2))
+    return 0
+
+
+def _apply_data_root(args: argparse.Namespace) -> None:
+    """Fill every path flag the user left unset from the resolved data root."""
+    from eval_harness.paths import resolve  # noqa: PLC0415
+
+    data = resolve(args.data_root)
+    args.data_paths = data
+    defaults = {
+        "base_dir": data.base_dir,
+        "manifest": data.manifest,
+        "out": data.report if args.command == "report" else data.mcp_config,
+    }
+    if args.command == "check-artifacts":
+        # check-artifacts reads its paths relative to --repo-root; only the root moves.
+        if args.repo_root is None:
+            args.repo_root = str(data.root)
+        return
+    for name, value in defaults.items():
+        if getattr(args, name, "") is None:
+            setattr(args, name, str(value))
+
+
 # ── Parser ────────────────────────────────────────────────────────────────────
 
 
@@ -176,6 +204,16 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="eval-kit",
         description="Evaluation harness CLI for mcpgen.",
+    )
+    parser.add_argument(
+        "--data-root",
+        default=None,
+        metavar="DIR",
+        help=(
+            "Root of the eval data: servers/servers.toml, eval/<server>/, doc/EVAL_REPORT.md "
+            "and .mcp.eval.json live under it. May be a separate git repository. "
+            "(default: $EVAL_DATA_ROOT, else the current directory)"
+        ),
     )
     sub = parser.add_subparsers(dest="command", metavar="<subcommand>")
     sub.required = True
@@ -185,15 +223,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p_verify.add_argument("server", help="Server name (must appear in manifest).")
     p_verify.add_argument(
         "--base-dir",
-        default="eval",
+        default=None,
         metavar="DIR",
-        help="Directory where <server>/ folders live (default: eval).",
+        help="Directory where <server>/ folders live (default: <data root>/eval).",
     )
     p_verify.add_argument(
         "--manifest",
-        default="servers/servers.toml",
+        default=None,
         metavar="PATH",
-        help="Path to servers.toml manifest (default: servers/servers.toml).",
+        help="Path to servers.toml manifest (default: <data root>/servers/servers.toml).",
     )
 
     # --- gen-config ---
@@ -203,30 +241,30 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_gen.add_argument(
         "--manifest",
-        default="servers/servers.toml",
+        default=None,
         metavar="PATH",
-        help="Path to servers.toml manifest (default: servers/servers.toml).",
+        help="Path to servers.toml manifest (default: <data root>/servers/servers.toml).",
     )
     p_gen.add_argument(
         "--out",
-        default=".mcp.eval.json",
+        default=None,
         metavar="PATH",
-        help="Output JSON path (default: .mcp.eval.json).",
+        help="Output JSON path (default: <data root>/.mcp.eval.json).",
     )
 
     # --- report ---
     p_report = sub.add_parser("report", help="Generate EVAL_REPORT.md from result.json files.")
     p_report.add_argument(
         "--base-dir",
-        default="eval",
+        default=None,
         metavar="DIR",
-        help="Directory where <server>/ folders live (default: eval).",
+        help="Directory where <server>/ folders live (default: <data root>/eval).",
     )
     p_report.add_argument(
         "--out",
-        default="doc/EVAL_REPORT.md",
+        default=None,
         metavar="PATH",
-        help="Output path for the report (default: doc/EVAL_REPORT.md).",
+        help="Output path for the report (default: <data root>/doc/EVAL_REPORT.md).",
     )
     p_report.add_argument(
         "--with-narrative",
@@ -242,9 +280,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_check.add_argument(
         "--repo-root",
-        default=".",
+        default=None,
         metavar="DIR",
-        help="Repository root to inspect (default: the current directory).",
+        help="Repository root to inspect (default: the data root).",
     )
     p_check.add_argument(
         "--base-dir",
@@ -264,6 +302,9 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="Report path relative to the root (default: doc/EVAL_REPORT.md).",
     )
+
+    # --- paths ---
+    sub.add_parser("paths", help="Print the resolved data paths as JSON.")
 
     # --- supports-engine ---
     p_supports = sub.add_parser(
@@ -287,11 +328,19 @@ def main(argv: list[str] | None = None) -> None:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
+    if args.command != "supports-engine":
+        try:
+            _apply_data_root(args)
+        except FileNotFoundError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
+
     dispatch = {
         "verify": cmd_verify,
         "report": cmd_report,
         "gen-config": cmd_gen_config,
         "check-artifacts": cmd_check_artifacts,
+        "paths": cmd_paths,
         "supports-engine": cmd_supports_engine,
     }
 
