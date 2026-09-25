@@ -37,6 +37,9 @@ uv run eval-kit check-artifacts
 
 # Exit 1 if the harness does not support an engine version (default: the installed one)
 uv run eval-kit supports-engine 0.9.0
+
+# Print the resolved data paths as JSON
+uv run eval-kit paths
 ```
 
 ## Running evals
@@ -47,6 +50,7 @@ Evals are driven by a named workflow — use slash commands inside Claude Code, 
 /run-eval time               # single server
 /run-eval time memory        # space-separated
 /run-eval all                # every server in servers.toml
+/run-eval --data-root <dir> all   # read and write the data under <dir> (see Data root)
 ```
 
 After a multi-server run:
@@ -85,6 +89,21 @@ agents/server-eval-agent.md   # prompt template used by the per-server agent ins
 **verify.py checks** (in order): `ast` (syntax), `signatures` (each entry against its own function's return annotation: a TypedDict with the entry's fields, `list[...]` when the entry says so — a codegen `_N` collision rename is accepted — `Any` when untyped, one `@overload` per typed variant; an entry with no generated function fails), `idempotency` (render_module() deterministic; renders from the real `<server>.mcpgen.json` schemas — tools plus its `resources`/`resource_templates` sections — when present, stubs otherwise; `result.json` records which), `pii` (no PII in shapes.json probed_args, nor in resource entry keys, which `merge` never scrubs), `roundtrip` (live call returns typed dict; a shaped read-only tool first, else a shaped resource read through its `read_*` accessor, found by its `Resource:` / `Resource template:` docstring line).
 
 **Resource entries** (mcp-client-kit ≥ 0.11.0): shapes.json holds entries keyed by a static URI or a template string, tagged `kind: "resource" | "resource_template"`, beside the tool entries. `verify.py` tells them apart the way codegen does (`kind`, else a `:` in the key). They count only toward **Mode R** (typed resource accessor), never A–D. `<server>.verify.json` keys a template's real variable values by the template string, with raw variable names; roundtrip maps them to the accessor's parameters. Resource-specific roundtrip skips: `resource accessor for '<key>' not found in generated module`, `resource_args_unmappable`. `merge` scrubs `probed_args` but never a key, so a static URI is committed verbatim: `pii` flags a personal id in it, and `check-artifacts` rejects a home path in any committed eval file. Roundtrip skip reasons are self-describing, and `report.py` renders a true N/A differently from a coverage gap. N/A: `no_shaped_tool_by_design` (every tool returns prose — expected), `only_mutating_shaped_tools`, `oauth_not_supported_in_verifier`, `missing_cred_<VAR>`, `probed_args_contain_placeholders`. Gaps: `shapes_json_empty`, `probe_inconclusive` (no probe returned a success payload, so nothing was established — the marker carries no cause, so neither `verify.py` nor the report may name one).
+
+## Data root
+
+The harness (`eval_harness/`, `agents/`, `.claude/`) is separate from the data it reads and
+writes. `servers/servers.toml`, `eval/<server>/`, `doc/EVAL_REPORT.md`, `doc/FIXES-*` and
+`.mcp.eval.json` all sit under one **data root** with that fixed layout
+(`eval_harness/paths.py`). The root is `--data-root <dir>` (on `eval-kit` and `/run-eval`),
+else `$EVAL_DATA_ROOT`, else the repo itself. Every path in this file is relative to the
+data root unless it names harness source.
+
+A data root can be a separate git repository nested here (hidden by the `eval*/` ignore rule).
+That keeps an eval corpus that must not be published out of this repo's history entirely:
+it is committed and pushed from its own repo, and `check-artifacts` runs against it with
+`--data-root`. Such a corpus has its own history, so its `result.json` files are judged by
+whatever harness commit ran them.
 
 ## Server manifest
 

@@ -15,6 +15,18 @@ Core principle: **mine → attribute by owner → split-emit.** Read all 13 sess
 After a `run-eval` workflow completes and generates `*/session-overview.md` artifacts. For
 cross-server pattern detection — not for reviewing a single server in isolation.
 
+## Data root
+
+Data paths below — `eval/`, `servers/servers.toml`, `doc/EVAL_REPORT.md`, `doc/FIXES-*` —
+are relative to the run's data root: the repo itself by default, or the `--data-root` the run
+was started with (`/run-eval --data-root <dir> …`). `uv run eval-kit --data-root <dir> paths`
+prints them as absolute paths. Harness sources (`eval_harness/`, `agents/`, `.claude/`) always
+stay in this repo.
+
+A data root may be a separate, private repository. Its FIXES reports stay there, but the
+mcp-client-kit report feeds a public engine: name no private server, host, tool or payload
+in it — describe the defect in the generator's own terms.
+
 ## The 6-step workflow
 
 **Step 1 — Inventory**
