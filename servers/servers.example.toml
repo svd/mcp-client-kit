@@ -2,8 +2,10 @@
 # Copy entries you want to evaluate into servers.toml
 #
 # Fields: name, transport (stdio/http/sse), launch (command or URL),
-# auth (none/oauth/bearer:ENV_VAR), expected_modes, notes, env, and the optional
-# `seed` — a list of shell commands run once, in order, before probing. Eval
+# auth (none/oauth/bearer:ENV_VAR), expected_modes, notes, env, the optional
+# `client_name` — the OAuth client name sent at Dynamic Client Registration, emitted
+# as `clientName` in .mcp.eval.json, for authorization servers that admit only
+# registered client names — and the optional `seed` — a list of shell commands run once, in order, before probing. Eval
 # subagents skip every mutating tool, so a server whose read tools return empty
 # containers until something writes to it must be seeded. Example:
 #

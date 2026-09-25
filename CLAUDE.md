@@ -107,7 +107,7 @@ whatever harness commit ran them.
 
 ## Server manifest
 
-`servers/servers.toml` defines which servers to eval. Fields: `name`, `transport` (`stdio`/`http`/`sse`), `launch` (command or URL), `auth` (`none`/`oauth`/`bearer:ENV_VAR`), `expected_modes`, `notes`, `env`, `seed`.
+`servers/servers.toml` defines which servers to eval. Fields: `name`, `transport` (`stdio`/`http`/`sse`), `launch` (command or URL), `auth` (`none`/`oauth`/`bearer:ENV_VAR`), `expected_modes`, `notes`, `env`, `seed`, `client_name` (OAuth client name for Dynamic Client Registration; emitted as `clientName` in `.mcp.eval.json`).
 `seed` is a list of shell commands run before probing, for servers whose read tools
 return nothing until the store is written to (the eval subagent skips all mutating tools). See `servers/servers.example.toml` for all 15 documented examples.
 

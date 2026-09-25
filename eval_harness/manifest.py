@@ -27,6 +27,9 @@ class ServerSpec:
     env: dict[str, str] = field(default_factory=dict)
     # Mutating calls run before probing, so read-only probes see real data.
     seed: list[str] = field(default_factory=list)
+    # OAuth client name sent at Dynamic Client Registration (`clientName` in the MCP
+    # config). Some authorization servers admit only registered client names.
+    client_name: str | None = None
 
     # Convenience properties:
     @property
@@ -69,6 +72,7 @@ def load_manifest(path: Path | str = Path("servers/servers.toml")) -> list[Serve
                 notes=entry.get("notes", ""),
                 env=entry.get("env", {}),
                 seed=entry.get("seed", []),
+                client_name=entry.get("client_name"),
             )
         )
     return specs

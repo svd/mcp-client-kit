@@ -41,6 +41,8 @@ def _spec_to_entry(spec: ServerSpec) -> dict[str, Any]:
             entry["headers"] = {"Authorization": f"Bearer ${{{spec.bearer_env_var}}}"}
     if spec.env:
         entry["env"] = spec.env
+    if spec.client_name:
+        entry["clientName"] = spec.client_name
     return entry
 
 

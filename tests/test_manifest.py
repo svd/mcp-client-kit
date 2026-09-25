@@ -39,3 +39,26 @@ def test_seed_is_loaded_when_present(tmp_path: Path) -> None:
         "mcpgen call memory create_entities --args '{}'",
         "mcpgen call memory create_relations --args '{}'",
     ]
+
+
+def test_client_name_defaults_to_none(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        '[[server]]\nname = "time"\ntransport = "stdio"\nlaunch = "uvx mcp-server-time"\n',
+    )
+    (spec,) = load_manifest(path)
+    assert spec.client_name is None
+
+
+def test_client_name_is_loaded_when_present(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "[[server]]\n"
+        'name = "kb"\n'
+        'transport = "http"\n'
+        'launch = "https://example.com/mcp/kb"\n'
+        'auth = "oauth"\n'
+        'client_name = "Claude (kb)"\n',
+    )
+    (spec,) = load_manifest(path)
+    assert spec.client_name == "Claude (kb)"

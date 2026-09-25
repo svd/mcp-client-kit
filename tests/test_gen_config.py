@@ -89,3 +89,16 @@ def test_build_mcp_config_none_no_headers():
     specs = [_http_spec("none")]
     config = build_mcp_config(specs)
     assert "headers" not in config["mcpServers"]["myserver"]
+
+
+def test_client_name_emitted_as_clientName():
+    """The engine reads `clientName` from the config as the OAuth DCR client name."""
+    spec = _http_spec(auth="oauth")
+    spec.client_name = "Claude (myserver)"
+    assert _spec_to_entry(spec)["clientName"] == "Claude (myserver)"
+
+
+def test_no_client_name_no_key():
+    """Servers without client_name produce exactly the entry they always did."""
+    assert "clientName" not in _spec_to_entry(_http_spec(auth="oauth"))
+    assert "clientName" not in _spec_to_entry(_stdio_spec())
