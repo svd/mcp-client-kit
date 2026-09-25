@@ -79,6 +79,34 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_manifest(args: argparse.Namespace) -> int:
+    """eval-kit manifest [<server>... | all]"""
+    from eval_harness.manifest import load_manifest  # noqa: PLC0415
+
+    specs = load_manifest(args.manifest)
+    wanted = [name for name in args.servers if name != "all"]
+    if wanted:
+        known = {spec.name for spec in specs}
+        missing = [name for name in wanted if name not in known]
+        if missing:
+            print(f"Error: server(s) not in {args.manifest}: {', '.join(missing)}", file=sys.stderr)
+            return 1
+        specs = [spec for spec in specs if spec.name in wanted]
+    servers = [
+        {
+            "name": spec.name,
+            "transport": spec.transport,
+            "launch": spec.launch,
+            "auth": spec.auth,
+            "auth_notes": spec.auth_notes,
+            "seed": spec.seed,
+        }
+        for spec in specs
+    ]
+    print(json.dumps({"servers": servers}, indent=2))
+    return 0
+
+
 def cmd_gen_config(args: argparse.Namespace) -> int:
     """eval-kit gen-config"""
     try:
@@ -234,6 +262,24 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Path to servers.toml manifest (default: <data root>/servers/servers.toml).",
     )
 
+    # --- manifest ---
+    p_manifest = sub.add_parser(
+        "manifest",
+        help="Print servers from the manifest as JSON; exit 1 if a named server is missing.",
+    )
+    p_manifest.add_argument(
+        "servers",
+        nargs="*",
+        metavar="SERVER",
+        help="Server names to print, or 'all' (default: all).",
+    )
+    p_manifest.add_argument(
+        "--manifest",
+        default=None,
+        metavar="PATH",
+        help="Path to servers.toml manifest (default: <data root>/servers/servers.toml).",
+    )
+
     # --- gen-config ---
     p_gen = sub.add_parser(
         "gen-config",
@@ -339,6 +385,7 @@ def main(argv: list[str] | None = None) -> None:
         "verify": cmd_verify,
         "report": cmd_report,
         "gen-config": cmd_gen_config,
+        "manifest": cmd_manifest,
         "check-artifacts": cmd_check_artifacts,
         "paths": cmd_paths,
         "supports-engine": cmd_supports_engine,

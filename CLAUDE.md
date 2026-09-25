@@ -32,6 +32,9 @@ uv run eval-kit report --with-narrative
 # Regenerate .mcp.eval.json from servers.toml
 uv run eval-kit gen-config
 
+# Print servers from servers.toml as JSON (exit 1 on an unknown name)
+uv run eval-kit manifest time memory     # or: all
+
 # Check the committed eval artifacts against the invariants below
 uv run eval-kit check-artifacts
 

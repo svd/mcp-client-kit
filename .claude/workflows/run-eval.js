@@ -119,15 +119,30 @@ if (!/^[0-9a-fA-F-]{8,64}$/.test(RUN_NONCE)) {
 // a slug ending in '-' matches no directory and would kill the whole analyze phase.
 const PROJECT_SLUG = PROJECT_ROOT.trim().replace(/\/+$/, '').replace(/[^a-zA-Z0-9]/g, '-')
 
+// Server names are spliced into shell commands below, so admit plain names only.
+if (resolvedArgs !== 'all') {
+  const bad = resolvedArgs.filter(name => !/^[A-Za-z0-9._-]+$/.test(name))
+  if (bad.length > 0) throw new Error(`Not a server name: ${bad.map(n => JSON.stringify(n)).join(', ')}`)
+}
+
+// `eval-kit manifest` parses the TOML and rejects unknown names; the agent only relays its
+// output. An agent asked to *read* the manifest once picked "a few representative servers"
+// itself, and the requested ones it left out were dropped with nothing but a warning.
 log('Loading servers manifest…')
 const manifestAgent = await agent(
-  'Read ' + MANIFEST + ' and return a JSON object with a "servers" array. Each item: {name, transport, launch, auth, auth_notes, seed}. For seed: the entry\'s "seed" array verbatim, or [] when the entry has no seed field. For auth_notes: if auth starts with "bearer:" write "Set ' + 'ENV_VAR=<token>" (use the actual env var name from the auth field); if auth is "oauth" write "Run: mcpgen login <server>"; if auth is "none" write "No auth required.".',
+  'Run exactly this command and nothing else:\n\n' +
+  `  ${EVAL_KIT} manifest ${resolvedArgs === 'all' ? 'all' : resolvedArgs.join(' ')}\n\n` +
+  'Return its exit code as exit_code and its stderr as error. On exit 0, return the "servers" ' +
+  'array from its JSON stdout verbatim: every entry, in order, every field unchanged. Do not ' +
+  'select, drop, add or edit entries. On a non-zero exit, return servers: [].',
   {
     label: 'load-manifest',
     model: MODELS.mechanical,
     schema: {
       type: 'object',
       properties: {
+        exit_code: { type: 'number' },
+        error:     { type: 'string' },
         servers: {
           type: 'array',
           items: {
@@ -144,31 +159,28 @@ const manifestAgent = await agent(
           },
         },
       },
-      required: ['servers'],
+      required: ['exit_code', 'servers'],
     },
   }
 )
-
-const allServers = manifestAgent.servers
-
-let servers
-if (resolvedArgs === 'all') {
-  servers = allServers
-  log(`Evaluating all ${servers.length} server(s): ${servers.map(s => s.name).join(', ')}`)
-} else if (Array.isArray(resolvedArgs)) {
-  servers = allServers.filter(s => resolvedArgs.includes(s.name))
-  const missing = resolvedArgs.filter(name => !allServers.find(s => s.name === name))
-  if (missing.length > 0) {
-    log(`Warning: server(s) not found in manifest: ${missing.join(', ')}`)
-  }
-  log(`Evaluating ${servers.length} server(s): ${servers.map(s => s.name).join(', ')}`)
-} else {
-  throw new Error('args must be a server name array (e.g. ["github", "time"]) or "all"')
+if (manifestAgent.exit_code !== 0) {
+  throw new Error(`${EVAL_KIT} manifest failed: ${manifestAgent.error || `exit ${manifestAgent.exit_code}`}`)
 }
 
+const servers = manifestAgent.servers
 if (servers.length === 0) {
   throw new Error(`No matching servers found. Check args and ${MANIFEST}.`)
 }
+if (resolvedArgs !== 'all') {
+  // The command already rejected unknown names, so any difference is a relay error.
+  const got = servers.map(s => s.name)
+  const lost = resolvedArgs.filter(name => !got.includes(name))
+  const extra = got.filter(name => !resolvedArgs.includes(name))
+  if (lost.length > 0 || extra.length > 0) {
+    throw new Error(`load-manifest returned ${got.join(', ')} for ${resolvedArgs.join(', ')}`)
+  }
+}
+log(`Evaluating ${servers.length} server(s): ${servers.map(s => s.name).join(', ')}`)
 
 // ── Load agent prompt template ───────────────────────────────────────────────
 
@@ -258,6 +270,7 @@ Return archived_to: the path printed after "ARCHIVED", or "" if no ARCHIVED line
     })
 
     log(`[${server.name}] Generate done — ${summary.tool_count ?? '?'} tools, ${summary.resource_count ?? 0} resources, verdict: ${summary.verdict_hint ?? '?'}`)
+
     return { server, summary }
   },
 

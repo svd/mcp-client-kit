@@ -164,3 +164,11 @@ def test_no_data_path_bypasses_the_data_root() -> None:
     assert "eval/{{SERVER_NAME}}" not in template
     assert "servers/servers.toml" not in template
     assert "MCPGEN_SERVERS=.mcp.eval.json" not in template
+
+
+def test_manifest_is_parsed_by_eval_kit_not_by_an_agent() -> None:
+    """An agent that reads servers.toml itself once picked its own subset of servers."""
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    assert "${EVAL_KIT} manifest " in workflow
+    assert "load-manifest returned" in workflow  # relay errors stop the run
+

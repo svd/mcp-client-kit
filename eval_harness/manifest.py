@@ -50,6 +50,16 @@ class ServerSpec:
             return self.auth[len(_AUTH_PREFIX_BEARER) :]
         return None
 
+    @property
+    def auth_notes(self) -> str:
+        """One-line instruction for getting this server authenticated."""
+        kind = self.auth_kind
+        if kind == "oauth":
+            return f"Run: mcpgen login {self.name}"
+        if kind == "bearer":
+            return f"Set {self.bearer_env_var}=<token>"
+        return "No auth required."
+
 
 def load_manifest(path: Path | str = Path("servers/servers.toml")) -> list[ServerSpec]:
     """Load all server specs from a TOML manifest."""
