@@ -10,6 +10,22 @@ export const meta = {
   ],
 }
 
+// ── Models per step ─────────────────────────────────────────────────────────
+// Pinned so results never depend on the session model /run-eval is started from.
+// `generate` runs the skill under test, so its model is an eval variable: change it
+// deliberately, never incidentally. Mechanical steps (run a command, read a file) use
+// haiku. analyze and narrative were A/B-judged on identical inputs (2026-09-25):
+// sonnet analyzed transcripts at least as accurately as opus; opus narratives were
+// more precise, and they are spliced into the committed report.
+const MODELS = {
+  generate:   'opus',
+  mechanical: 'haiku',
+  verify:     'sonnet',
+  analyze:    'sonnet',
+  narrative:  'opus',
+  synthesize: 'opus',
+}
+
 // ── Phase 1: Load manifest and resolve server list ──────────────────────────
 
 phase('Generate')
@@ -38,6 +54,7 @@ const genConfig = await agent(
   'uuidgen output verbatim as run_nonce.',
   {
     label: 'gen-config',
+    model: MODELS.mechanical,
     schema: {
       type: 'object',
       properties: {
@@ -73,6 +90,7 @@ const manifestAgent = await agent(
   'Read servers/servers.toml and return a JSON object with a "servers" array. Each item: {name, transport, launch, auth, auth_notes, seed}. For seed: the entry\'s "seed" array verbatim, or [] when the entry has no seed field. For auth_notes: if auth starts with "bearer:" write "Set ' + 'ENV_VAR=<token>" (use the actual env var name from the auth field); if auth is "oauth" write "Run: mcpgen login <server>"; if auth is "none" write "No auth required.".',
   {
     label: 'load-manifest',
+    model: MODELS.mechanical,
     schema: {
       type: 'object',
       properties: {
@@ -123,7 +141,7 @@ if (servers.length === 0) {
 log('Loading agent prompt template…')
 const promptTemplate = await agent(
   'Read agents/server-eval-agent.md and return its full content verbatim. Do not summarize or modify it.',
-  { label: 'load-template' }
+  { label: 'load-template', model: MODELS.mechanical }
 )
 
 log('Template loaded. Starting pipeline…')
@@ -137,6 +155,37 @@ const results = await pipeline(
 
   // Stage 1: Generate — run the generate-mcp-wrappers skill via server-eval-agent
   async (server) => {
+    // Each eval/<server>/ must record exactly one skill run. Left in place, a previous
+    // run's shapes.json / run.py get reused instead of regenerated (codegen picks up an
+    // existing shapes.json; agents keep a run.py that "already looks right"), so the
+    // folder silently mixes two runs. Archive it — never delete: it may hold the only
+    // copy of uncommitted artifacts and the local-only verify.json.
+    const archive = await agent(
+      `Run exactly this in the project root, then report:
+if [ -d eval/${server.name} ] && [ -n "$(ls -A eval/${server.name})" ]; then
+  mkdir -p eval/.prev/${RUN_NONCE} && mv eval/${server.name} eval/.prev/${RUN_NONCE}/${server.name} &&
+  echo "ARCHIVED eval/.prev/${RUN_NONCE}/${server.name}"
+fi
+mkdir -p eval/${server.name} && ls -A eval/${server.name} | wc -l
+Return archived_to: the path printed after "ARCHIVED", or "" if no ARCHIVED line was printed. Return entries_left: the number printed last.`,
+      {
+        label: `archive:${server.name}`,
+        phase: 'Generate',
+        model: MODELS.mechanical,
+        schema: {
+          type: 'object',
+          properties: {
+            archived_to:  { type: 'string' },
+            entries_left: { type: 'number' },
+          },
+          required: ['archived_to', 'entries_left'],
+        },
+      }
+    )
+    if (archive?.entries_left !== 0) {
+      throw new Error(`eval/${server.name}/ is not empty after archiving (${JSON.stringify(archive)})`)
+    }
+    if (archive.archived_to) log(`[${server.name}] Previous artifacts archived to ${archive.archived_to}`)
     log(`[${server.name}] Starting generate stage…`)
 
     const prompt = promptTemplate
@@ -155,6 +204,7 @@ const results = await pipeline(
     const summary = await agent(prompt, {
       label: `generate:${server.name}`,
       phase: 'Generate',
+      model: MODELS.generate,
       schema: {
         type: 'object',
         properties: {
@@ -194,14 +244,17 @@ const results = await pipeline(
      server); do NOT auto-run the generated script.
    Let the skill select tools, pick real args from verify.json, emit one call per probed
    discriminator variant, and validate the output statically (ast/py_compile).
+   run.py must be written by this invocation. If one already exists, overwrite it —
+   never keep a file because it "already looks right".
 
 Return a JSON object with these fields:
 - verified: true if verify exited 0, false otherwise
-- runner_generated: true if eval/${server.name}/run.py was written and statically valid, false otherwise
+- runner_generated: true only if eval/${server.name}/run.py was written by this invocation and is statically valid, false otherwise
 - verify_output: the stdout from the verify command (first 500 chars)`,
       {
         label: `verify:${server.name}`,
         phase: 'Verify',
+        model: MODELS.verify,
         schema: {
           type: 'object',
           properties: {
@@ -289,10 +342,10 @@ return "FAILED: transcript not identified for ${server.name}".`
     const analyzeOk = (r) =>
       Boolean(r) && !r.includes('API Error') && !r.includes('Please run /login') && r.includes('DONE:')
 
-    let analyzeResult = await agent(analyzePrompt, { label: `analyze:${server.name}`, phase: 'Analyze' })
+    let analyzeResult = await agent(analyzePrompt, { label: `analyze:${server.name}`, phase: 'Analyze', model: MODELS.analyze })
     if (!analyzeOk(analyzeResult)) {
       log(`[${server.name}] Analyze failed — retrying once…`)
-      analyzeResult = await agent(analyzePrompt, { label: `analyze:${server.name}:retry`, phase: 'Analyze' })
+      analyzeResult = await agent(analyzePrompt, { label: `analyze:${server.name}:retry`, phase: 'Analyze', model: MODELS.analyze })
     }
 
     // A silently-failed analyze stage is worse than a loud one: the narrative and synthesis
@@ -344,7 +397,7 @@ Write a concise 4–8 sentence narrative fragment to eval/${server.name}/narrati
 
 Do not copy large blocks from session-overview.md — synthesize.
 Return "DONE: eval/${server.name}/narrative.md written" when complete.`,
-      { label: `narrative:${server.name}`, phase: 'Synthesize' }
+      { label: `narrative:${server.name}`, phase: 'Synthesize', model: MODELS.narrative }
     )
   }
 )
@@ -368,7 +421,7 @@ Write a cross-server synthesis to eval/_synthesis.md covering:
 4. **Next steps**: the 2–3 highest-value improvements to pursue
 
 Keep it under 400 words. Return "DONE: eval/_synthesis.md written" when complete.`,
-  { label: 'synthesize', phase: 'Synthesize' }
+  { label: 'synthesize', phase: 'Synthesize', model: MODELS.synthesize }
 )
 
 // ── Phase 4: Report ──────────────────────────────────────────────────────────
@@ -382,7 +435,7 @@ const reportResult = await agent(
 
 This generates doc/EVAL_REPORT.md from all result.json files with narrative fragments spliced in.
 Return the first 30 lines of the generated report file at doc/EVAL_REPORT.md.`,
-  { label: 'report', phase: 'Report' }
+  { label: 'report', phase: 'Report', model: MODELS.mechanical }
 )
 
 log('Report generated: doc/EVAL_REPORT.md')
