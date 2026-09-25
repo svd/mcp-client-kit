@@ -172,3 +172,11 @@ def test_manifest_is_parsed_by_eval_kit_not_by_an_agent() -> None:
     assert "${EVAL_KIT} manifest " in workflow
     assert "load-manifest returned" in workflow  # relay errors stop the run
 
+
+def test_raw_probe_payloads_are_swept_under_the_data_root() -> None:
+    """The skill writes *.probe-raw.json to the CWD; they must not stay in the harness root."""
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    assert "`${name}.*.probe-raw.json`" in workflow
+    assert "mv ${RAW_GLOB(server.name)} ${EVAL_DIR}/${server.name}/" in workflow
+    sweep = workflow.index("label: `sweep-raw:")
+    assert workflow.index("label: `generate:") < sweep < workflow.index("label: `verify:")

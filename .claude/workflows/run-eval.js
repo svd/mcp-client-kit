@@ -72,6 +72,8 @@ const MANIFEST   = dataPath('servers/servers.toml')
 const REPORT     = dataPath('doc/EVAL_REPORT.md')
 const MCP_CONFIG = dataPath('.mcp.eval.json')
 const FIXES_DIR  = dataPath('doc')
+// Raw probe payloads the skill writes to the CWD: `<server>.<tool>.probe-raw.json`.
+const RAW_GLOB   = (name) => `${name}.*.probe-raw.json`
 const EVAL_KIT   = DATA_ROOT === '.' ? 'uv run eval-kit' : `uv run eval-kit --data-root ${DATA_ROOT}`
 if (DATA_ROOT !== '.') log(`Data root: ${DATA_ROOT}`)
 
@@ -206,11 +208,16 @@ const results = await pipeline(
     // existing shapes.json; agents keep a run.py that "already looks right"), so the
     // folder silently mixes two runs. Archive it — never delete: it may hold the only
     // copy of uncommitted artifacts and the local-only verify.json.
+    // Raw probe payloads left in the project root by a run that died before its sweep
+    // (below) belong to that run, so they are archived with it.
     const archive = await agent(
       `Run exactly this in the project root, then report:
 if [ -d ${EVAL_DIR}/${server.name} ] && [ -n "$(ls -A ${EVAL_DIR}/${server.name})" ]; then
   mkdir -p ${EVAL_DIR}/.prev/${RUN_NONCE} && mv ${EVAL_DIR}/${server.name} ${EVAL_DIR}/.prev/${RUN_NONCE}/${server.name} &&
   echo "ARCHIVED ${EVAL_DIR}/.prev/${RUN_NONCE}/${server.name}"
+fi
+if ls ${RAW_GLOB(server.name)} >/dev/null 2>&1; then
+  mkdir -p ${EVAL_DIR}/.prev/${RUN_NONCE}/${server.name}-stale-raw && mv ${RAW_GLOB(server.name)} ${EVAL_DIR}/.prev/${RUN_NONCE}/${server.name}-stale-raw/
 fi
 mkdir -p ${EVAL_DIR}/${server.name} && ls -A ${EVAL_DIR}/${server.name} | wc -l
 Return archived_to: the path printed after "ARCHIVED", or "" if no ARCHIVED line was printed. Return entries_left: the number printed last.`,
@@ -271,6 +278,28 @@ Return archived_to: the path printed after "ARCHIVED", or "" if no ARCHIVED line
 
     log(`[${server.name}] Generate done — ${summary.tool_count ?? '?'} tools, ${summary.resource_count ?? 0} resources, verdict: ${summary.verdict_hint ?? '?'}`)
 
+    // The skill writes raw probe payloads to the CWD (the project root), whatever the data
+    // root is. They can hold private data, so move them under the data root with the run
+    // they belong to; both roots ignore *.probe-raw.json.
+    const sweep = await agent(
+      `Run exactly this in the project root, then report:
+if ls ${RAW_GLOB(server.name)} >/dev/null 2>&1; then mv ${RAW_GLOB(server.name)} ${EVAL_DIR}/${server.name}/; fi
+ls ${RAW_GLOB(server.name)} 2>/dev/null | wc -l
+Return left_in_root: the number printed.`,
+      {
+        label: `sweep-raw:${server.name}`,
+        phase: 'Generate',
+        model: MODELS.mechanical,
+        schema: {
+          type: 'object',
+          properties: { left_in_root: { type: 'number' } },
+          required: ['left_in_root'],
+        },
+      }
+    )
+    if (sweep?.left_in_root !== 0) {
+      log(`[${server.name}] WARNING: raw probe payloads still in the project root (${JSON.stringify(sweep)})`)
+    }
     return { server, summary }
   },
 
