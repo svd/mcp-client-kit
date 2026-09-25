@@ -9,6 +9,10 @@ generator produced it. Two independent things move:
     ``mcp-client-kit`` plugin marketplace directory, whose version is the git
     ref of that checkout.
 
+A third thing judges them: the **harness** — this package, the workflow and the
+agent template. Its commit is recorded too, since a data root may be a separate
+repository whose history does not pin which harness produced its results.
+
 Every value is best-effort: detection failures return ``None`` rather than
 raising, so a missing plugin never fails a verify run.
 """
@@ -36,6 +40,13 @@ DEFAULT_MARKETPLACES_PATH = Path.home() / ".claude" / "plugins" / "known_marketp
 # harness — so lowering this needs a sample from that engine first, and raising it
 # retires the samples below it.
 SUPPORTED_ENGINE_FLOOR = "0.9.0.dev1"
+
+HARNESS_ROOT = Path(__file__).resolve().parent.parent
+
+# Harness sources: a change under any of these can change a verdict. The committed
+# eval artifacts live in the same repo and are routinely modified between runs, so
+# they must not mark the harness dirty.
+HARNESS_PATHS = ("eval_harness", "agents", ".claude", "pyproject.toml", "uv.lock")
 
 
 def engine_version() -> str | None:
@@ -141,10 +152,40 @@ def contract_home(directory: Path) -> str:
         return str(directory)
 
 
-def runtime_versions(marketplaces_path: Path | None = None) -> dict[str, str | None]:
-    """Engine and skill versions for this run.
+def harness_ref(repo: Path | None = None) -> str | None:
+    """Short commit of the harness checkout, suffixed ``-dirty`` when its sources changed.
 
-    All three keys are always present (None when undetectable) so consumers can
+    Only :data:`HARNESS_PATHS` count toward dirty, and untracked files never do.
+    None when the harness is not a git checkout.
+    """
+    repo = repo or HARNESS_ROOT
+    try:
+        head = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if head.returncode != 0 or not head.stdout.strip():
+            return None
+        status = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no", "--", *HARNESS_PATHS],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    ref = head.stdout.strip()
+    return f"{ref}-dirty" if status.returncode == 0 and status.stdout.strip() else ref
+
+
+def runtime_versions(marketplaces_path: Path | None = None) -> dict[str, str | None]:
+    """Engine, skill and harness versions for this run.
+
+    All four keys are always present (None when undetectable) so consumers can
     read them without guarding. Deliberately carries no timestamp: result.json is
     git-tracked, and a clock value would churn every diff. ``skill_path`` is
     home-contracted for the same reason -- see :func:`contract_home`.
@@ -154,4 +195,5 @@ def runtime_versions(marketplaces_path: Path | None = None) -> dict[str, str | N
         "engine": engine_version(),
         "skill_ref": skill_ref(marketplaces_path),
         "skill_path": contract_home(directory) if directory is not None else None,
+        "harness_ref": harness_ref(),
     }

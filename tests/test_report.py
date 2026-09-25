@@ -263,6 +263,23 @@ def test_render_version_line_uniform() -> None:
     assert line == "Engine: mcp-client-kit 0.7.0 · skill ref: v0.7.0"
 
 
+def test_render_version_line_names_harness_when_stamped() -> None:
+    """harness_ref, when recorded, is appended; several commits are listed, not flagged."""
+    a, b = _stamped("time", "0.7.0", "v0.7.0"), _stamped("git", "0.7.0", "v0.7.0")
+    a["versions"]["harness_ref"] = "abc1234"
+    b["versions"]["harness_ref"] = "def5678-dirty"
+    line = render_version_line([a, b])
+    assert line == (
+        "Engine: mcp-client-kit 0.7.0 · skill ref: v0.7.0 · harness: abc1234, def5678-dirty"
+    )
+
+
+def test_render_version_line_without_harness_ref_is_unchanged() -> None:
+    """Results stamped before harness_ref existed render exactly as they always did."""
+    results = [_stamped("time", "0.7.0", "v0.7.0")]
+    assert "harness" not in render_version_line(results)
+
+
 def test_render_version_line_mixed_engines() -> None:
     """Servers verified against different engines must be flagged, not averaged."""
     results = [_stamped("time", "0.2.0", "v0.2.0"), _stamped("git", "0.7.0", "v0.7.0")]

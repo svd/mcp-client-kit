@@ -294,6 +294,17 @@ def _group_by_version(results: list[dict[str, Any]], key: str) -> dict[str | Non
     return groups
 
 
+def _harness_suffix(results: list[dict[str, Any]]) -> str:
+    """Name the harness commit(s) that judged these results, when any were recorded.
+
+    Results stamped before harness_ref existed carry no such key, and yield no
+    suffix, so their line renders exactly as before. Several commits are listed,
+    not flagged: the harness changes between runs by design.
+    """
+    refs = sorted(ref for ref in _group_by_version(results, "harness_ref") if ref)
+    return f" · harness: {', '.join(refs)}" if refs else ""
+
+
 def render_version_line(results: list[dict[str, Any]]) -> str:
     """One line naming the engine and skill that produced these results.
 
@@ -302,6 +313,7 @@ def render_version_line(results: list[dict[str, Any]]) -> str:
     """
     engines = _group_by_version(results, "engine")
     refs = _group_by_version(results, "skill_ref")
+    harness = _harness_suffix(results)
 
     if len(engines) > 1 or len(refs) > 1:
         parts = [
@@ -314,13 +326,13 @@ def render_version_line(results: list[dict[str, Any]]) -> str:
             "⚠️ mixed engine versions: "
             + "; ".join(parts)
             + " — the aggregate counts below span releases; "
-            "run `/rerun-eval-at-version` to re-level the corpus"
+            "run `/rerun-eval-at-version` to re-level the corpus" + harness
         )
 
     engine = next(iter(engines), None) if engines else None
     ref = next(iter(refs), None) if refs else None
     engine_text = f"mcp-client-kit {engine}" if engine else "unknown"
-    return f"Engine: {engine_text} · skill ref: {ref or 'unknown'}"
+    return f"Engine: {engine_text} · skill ref: {ref or 'unknown'}{harness}"
 
 
 # ---------------------------------------------------------------------------

@@ -174,9 +174,10 @@ def test_skill_ref_no_plugin_registered(tmp_path: Path, monkeypatch: pytest.Monk
 
 
 def test_runtime_versions_shape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """runtime_versions() reports engine, skill_ref and skill_path."""
+    """runtime_versions() reports engine, skill_ref, skill_path and harness_ref."""
     monkeypatch.delenv("EVAL_SKILL_REF", raising=False)
     monkeypatch.setattr(versions.metadata, "version", lambda name: "0.7.0")
+    monkeypatch.setattr(versions, "harness_ref", lambda: "abc1234")
     repo = make_tagged_repo(tmp_path, "v0.7.0")
     path = write_marketplaces(tmp_path, {"installLocation": str(repo)})
 
@@ -186,6 +187,7 @@ def test_runtime_versions_shape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         "engine": "0.7.0",
         "skill_ref": "v0.7.0",
         "skill_path": str(repo),
+        "harness_ref": "abc1234",
     }
 
 
@@ -197,16 +199,17 @@ def test_runtime_versions_all_unknown(tmp_path: Path, monkeypatch: pytest.Monkey
         raise versions.metadata.PackageNotFoundError(name)
 
     monkeypatch.setattr(versions.metadata, "version", _raise)
+    monkeypatch.setattr(versions, "harness_ref", lambda: None)
     result = runtime_versions(marketplaces_path=tmp_path / "nope.json")
 
-    assert result == {"engine": None, "skill_ref": None, "skill_path": None}
+    assert result == {"engine": None, "skill_ref": None, "skill_path": None, "harness_ref": None}
 
 
 def test_runtime_versions_has_no_timestamp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """result.json is git-tracked — a timestamp would churn every diff."""
     monkeypatch.delenv("EVAL_SKILL_REF", raising=False)
     result = runtime_versions(marketplaces_path=tmp_path / "nope.json")
-    assert set(result) == {"engine", "skill_ref", "skill_path"}
+    assert set(result) == {"engine", "skill_ref", "skill_path", "harness_ref"}
 
 
 def test_runtime_versions_contracts_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -235,3 +238,57 @@ def test_contract_home_leaves_outside_paths_absolute(
     outside = tmp_path / "opt" / "kit"
 
     assert versions.contract_home(outside) == str(outside)
+
+
+# ---------------------------------------------------------------------------
+# harness_ref
+# ---------------------------------------------------------------------------
+
+
+def _commit_all(repo: Path) -> None:
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x"],
+        cwd=repo,
+        check=True,
+    )
+
+
+@pytest.fixture
+def harness_repo(tmp_path: Path) -> Path:
+    """A repo shaped like the harness: sources plus one tracked eval artifact."""
+    repo = tmp_path / "harness"
+    (repo / "eval_harness").mkdir(parents=True)
+    (repo / "eval_harness" / "verify.py").write_text("x = 1\n")
+    (repo / "eval" / "time").mkdir(parents=True)
+    (repo / "eval" / "time" / "result.json").write_text("{}\n")
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    _commit_all(repo)
+    return repo
+
+
+def _head(repo: Path) -> str:
+    return subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"], cwd=repo, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def test_harness_ref_clean_is_the_short_commit(harness_repo: Path) -> None:
+    assert versions.harness_ref(harness_repo) == _head(harness_repo)
+
+
+def test_harness_ref_dirty_when_harness_source_changes(harness_repo: Path) -> None:
+    (harness_repo / "eval_harness" / "verify.py").write_text("x = 2\n")
+    assert versions.harness_ref(harness_repo) == f"{_head(harness_repo)}-dirty"
+
+
+def test_harness_ref_ignores_eval_artifacts_and_untracked_files(harness_repo: Path) -> None:
+    """Rerun artifacts and local settings change constantly without changing the harness."""
+    (harness_repo / "eval" / "time" / "result.json").write_text('{"changed": true}\n')
+    (harness_repo / ".claude").mkdir()
+    (harness_repo / ".claude" / "settings.local.json").write_text("{}\n")
+    assert versions.harness_ref(harness_repo) == _head(harness_repo)
+
+
+def test_harness_ref_outside_git_is_none(tmp_path: Path) -> None:
+    assert versions.harness_ref(tmp_path) is None
