@@ -72,7 +72,12 @@ def test_verdict_gap_codes_match_report_gap_codes() -> None:
     """verify.py's gap prefixes and report.py's gap rendering must not drift."""
     verify_src = (ROOT / "eval_harness" / "verify.py").read_text(encoding="utf-8")
     report_src = (ROOT / "eval_harness" / "report.py").read_text(encoding="utf-8")
-    for code in ("shapes_json_empty", "probe_inconclusive"):
+    for code in (
+        "shapes_json_empty",
+        "probe_inconclusive",
+        "probe_unobserved",
+        "probe_env_blocked",
+    ):
         assert code in verify_src, code
         assert code in report_src, f"{code} emitted but never rendered"
 
@@ -172,3 +177,20 @@ def test_manifest_is_parsed_by_eval_kit_not_by_an_agent() -> None:
     assert "${EVAL_KIT} manifest " in workflow
     assert "load-manifest returned" in workflow  # relay errors stop the run
 
+
+def test_agent_prompt_documents_every_probe_cause() -> None:
+    """verify.py grades `_probe_status` by these exact strings; the agent must write them."""
+    from eval_harness.verify import PROBE_CAUSES
+
+    template = TEMPLATE.read_text(encoding="utf-8")
+    for cause in PROBE_CAUSES:
+        assert f"| `{cause}` |" in template, f"cause {cause!r} missing from the agent prompt"
+    assert "_probe_detail" in template
+    assert "## unprobed" in template and "## mutating-skipped" in template
+
+
+def test_run_gates_on_the_engine_run_floor() -> None:
+    """The agent prompt relies on engine behaviour older mcpgen lacks, so a run checks first."""
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    assert "${EVAL_KIT} supports-engine --run" in workflow
+    assert "engine_exit_code !== 0" in workflow

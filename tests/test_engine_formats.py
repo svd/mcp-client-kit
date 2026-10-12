@@ -25,7 +25,13 @@ from eval_harness.verify import (
     check_pii,
     check_signatures,
 )
-from eval_harness.versions import SUPPORTED_ENGINE_FLOOR, engine_supported, engine_version
+from eval_harness.versions import (
+    RUN_ENGINE_FLOOR,
+    SUPPORTED_ENGINE_FLOOR,
+    engine_runnable,
+    engine_supported,
+    engine_version,
+)
 
 ENGINES = Path(__file__).parent / "fixtures" / "engines"
 SAMPLES = sorted(p for p in ENGINES.glob("*/*") if p.is_dir())
@@ -123,3 +129,38 @@ def test_every_sample_engine_is_supported() -> None:
 )
 def test_engine_supported(version: str, supported: bool) -> None:
     assert engine_supported(version) is supported
+
+
+def test_run_floor_is_never_below_the_judging_floor() -> None:
+    """A run the harness may start is one whose output it can also judge."""
+    assert Version(RUN_ENGINE_FLOOR) >= Version(SUPPORTED_ENGINE_FLOOR)
+
+
+@pytest.mark.parametrize(
+    ("version", "runnable"),
+    [
+        ("0.11.0.dev1", False),
+        (RUN_ENGINE_FLOOR, True),
+        ("0.11.0", True),
+        ("not-a-version", False),
+    ],
+)
+def test_engine_runnable(version: str, runnable: bool) -> None:
+    assert engine_runnable(version) is runnable
+
+
+@pytest.mark.parametrize(
+    ("argv", "code"),
+    [
+        (["0.11.0.dev1"], 0),
+        (["--run", "0.11.0.dev1"], 1),
+        (["--run", RUN_ENGINE_FLOOR], 0),
+    ],
+)
+def test_supports_engine_run_flag(argv: list[str], code: int) -> None:
+    """Judging an older engine's output stays allowed; running it does not."""
+    from eval_harness.cli import main
+
+    with pytest.raises(SystemExit) as exc:
+        main(["supports-engine", *argv])
+    assert exc.value.code == code

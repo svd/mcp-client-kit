@@ -53,13 +53,17 @@ pinned to the same code as the engine, and the run would mix versions.
 Then confirm the harness can judge that engine's output:
 
 ```bash
-uv run eval-kit supports-engine <X>
+uv run eval-kit supports-engine --run <X>
 ```
 
-**GATE:** exit 1 → stop. `<X>` is below `SUPPORTED_ENGINE_FLOOR`: no sample under
+**GATE:** exit 1 → stop. `<X>` is below `RUN_ENGINE_FLOOR`, which is never below
+`SUPPORTED_ENGINE_FLOOR`. Below `SUPPORTED_ENGINE_FLOOR`, no sample under
 `tests/fixtures/engines/` covers its output format, so the verifier's verdicts on it are
-unproven. Lowering the floor means adding a sample from that engine first — see the README
-there — not skipping this gate.
+unproven; lowering that floor means adding a sample from that engine first — see the README
+there — not skipping this gate. Below `RUN_ENGINE_FLOOR`, the engine lacks behaviour
+`agents/server-eval-agent.md` relies on (`probe` rejecting an `isError` result, `--timeout`),
+so the run would record error bodies as shapes. `/run-eval` applies the same gate to the
+installed engine.
 
 **Step 2 — Pin the engine**
 

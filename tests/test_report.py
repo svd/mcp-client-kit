@@ -365,6 +365,49 @@ def test_humanize_skip_probe_inconclusive_names_no_cause() -> None:
         )
 
 
+def test_old_probe_inconclusive_still_renders_as_gap() -> None:
+    """A result.json from before causes were recorded keeps its gap glyph and label."""
+    cell = _check_cell(
+        "skip",
+        "probe_inconclusive: 1 tool(s) had no observable success payload — shapes unknown: a",
+    )
+    assert cell == "⏭ gap — probes returned no success payload — shapes unknown"
+
+
+def test_humanize_skip_probe_unobserved_is_a_gap_naming_causes() -> None:
+    humanized = _humanize_skip(
+        "probe_unobserved: 3 shape(s) never observed — id-gated: a; tool error: b; inconclusive: c"
+    )
+    assert humanized == (
+        "⏭",
+        "gap",
+        "shapes never observed — id-gated: a; tool error: b; inconclusive: c",
+    )
+
+
+def test_humanize_skip_probe_env_blocked_is_na_naming_causes() -> None:
+    humanized = _humanize_skip(
+        "probe_env_blocked: 2 shape(s) never observed — id-gated: a; empty store: b"
+    )
+    assert humanized is not None
+    icon, label, prose = humanized
+    assert (icon, label) == ("⊘", "N/A")
+    assert prose.endswith("— id-gated: a; empty store: b"), prose
+
+
+def test_check_cell_pass_shows_na_exclusions() -> None:
+    """A pass that left entries out says which, and why."""
+    cell = _check_cell(
+        "pass", "probe_env_blocked: 2 shape(s) excluded — entitlement-gated: a; empty store: b"
+    )
+    assert cell == "✅ pass — N/A for entitlement-gated: a; empty store: b"
+
+
+def test_check_cell_pass_hides_other_details() -> None:
+    """Only the exclusion note surfaces; a roundtrip pass detail stays out, as before."""
+    assert _check_cell("pass", "live call to 'get_me' returned typed result") == "✅ pass"
+
+
 def test_humanize_skip_shapes_json_empty() -> None:
     """An empty shapes file is a gap and must not render as N/A."""
     humanized = _humanize_skip("shapes_json_empty")

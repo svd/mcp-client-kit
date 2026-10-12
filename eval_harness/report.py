@@ -174,10 +174,17 @@ def _humanize_skip(detail: str) -> tuple[str, str, str] | None:
         return ("⏭" if label == "gap" else "⊘", label, prose)
 
     # Prefix-matched codes (dynamic f-string messages)
+    if detail.startswith(("probe_unobserved:", "probe_env_blocked:")):
+        # Emitted by `signatures` and `roundtrip` from each entry's `_probe_status`,
+        # which names the cause, so the prose may quote the causes it lists.
+        causes = _unobserved_causes(detail)
+        if detail.startswith("probe_unobserved:"):
+            return ("⏭", "gap", f"shapes never observed — {causes}")
+        return ("⊘", "N/A", f"shapes the environment kept from being observed — {causes}")
     if detail.startswith("probe_inconclusive"):
-        # Emitted by both `signatures` and `roundtrip`. The marker records only
-        # that no probe returned a success payload — the cause (quota, auth, a
-        # missing object, a server-side 5xx) is not carried, so it is not named.
+        # Pre-cause results. The marker records only that no probe returned a
+        # success payload — the cause (quota, auth, a missing object, a
+        # server-side 5xx) is not carried, so it is not named.
         return ("⏭", "gap", "probes returned no success payload — shapes unknown")
     if detail.startswith("missing_cred_"):
         var = detail[len("missing_cred_") :]
@@ -203,8 +210,17 @@ def _humanize_skip(detail: str) -> tuple[str, str, str] | None:
     return None
 
 
+def _unobserved_causes(detail: str) -> str:
+    """The `<cause>: <keys>; …` list of an unobserved-shapes detail, or the detail itself."""
+    _, sep, causes = detail.partition(" — ")
+    return causes if sep else detail
+
+
 def _check_cell(status: str, detail: str) -> str:
     """Format a single check result cell."""
+    if status.lower() == "pass" and detail.startswith("probe_env_blocked:"):
+        # A pass that left out shapes the environment kept from being observed.
+        return f"✅ pass — N/A for {_unobserved_causes(detail)}"
     if status.lower() == "skip" and detail:
         humanized = _humanize_skip(detail)
         if humanized is not None:

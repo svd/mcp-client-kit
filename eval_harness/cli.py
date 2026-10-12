@@ -171,7 +171,9 @@ def cmd_check_artifacts(args: argparse.Namespace) -> int:
 def cmd_supports_engine(args: argparse.Namespace) -> int:
     """eval-kit supports-engine"""
     from eval_harness.versions import (  # noqa: PLC0415
+        RUN_ENGINE_FLOOR,
         SUPPORTED_ENGINE_FLOOR,
+        engine_runnable,
         engine_supported,
         engine_version,
     )
@@ -180,8 +182,17 @@ def cmd_supports_engine(args: argparse.Namespace) -> int:
     if version is None:
         print("❌ no engine version given and mcp-client-kit is not installed", file=sys.stderr)
         return 1
-    if engine_supported(version):
-        print(f"✅ engine {version} is supported (floor {SUPPORTED_ENGINE_FLOOR})")
+    if args.run:
+        floor, ok = RUN_ENGINE_FLOOR, engine_runnable(version)
+        why = (
+            "agents/server-eval-agent.md relies on `probe` rejecting isError results "
+            "and bounding calls with --timeout"
+        )
+    else:
+        floor, ok = SUPPORTED_ENGINE_FLOOR, engine_supported(version)
+        why = "no sample under tests/fixtures/engines/ covers its output format"
+    if ok:
+        print(f"✅ engine {version} is supported (floor {floor})")
         return 0
     from packaging.version import InvalidVersion, Version  # noqa: PLC0415
 
@@ -190,11 +201,8 @@ def cmd_supports_engine(args: argparse.Namespace) -> int:
     except InvalidVersion:
         print(f"❌ {version!r} is not a PEP 440 version", file=sys.stderr)
         return 1
-    print(
-        f"❌ engine {version} is below the harness floor {SUPPORTED_ENGINE_FLOOR}: "
-        "no sample under tests/fixtures/engines/ covers its output format",
-        file=sys.stderr,
-    )
+    kind = "run" if args.run else "harness"
+    print(f"❌ engine {version} is below the {kind} floor {floor}: {why}", file=sys.stderr)
     return 1
 
 
@@ -362,6 +370,15 @@ def _build_parser() -> argparse.ArgumentParser:
         nargs="?",
         default=None,
         help="Engine version to check (default: the installed mcp-client-kit).",
+    )
+    p_supports.add_argument(
+        "--run",
+        action="store_true",
+        default=False,
+        help=(
+            "Check against the floor for starting a new eval run (RUN_ENGINE_FLOOR) instead of "
+            "the floor for judging existing results (SUPPORTED_ENGINE_FLOOR)."
+        ),
     )
 
     return parser

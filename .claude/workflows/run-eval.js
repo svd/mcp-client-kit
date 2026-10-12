@@ -77,28 +77,37 @@ if (DATA_ROOT !== '.') log(`Data root: ${DATA_ROOT}`)
 
 log(`Generating ${MCP_CONFIG} from ${MANIFEST}…`)
 const genConfig = await agent(
-  'Run these three commands and report results:\n' +
+  'Run these four commands and report results:\n' +
   '1. `pwd` — capture the absolute working directory path\n' +
   `2. \`${EVAL_KIT} gen-config\`\n` +
   '3. `uuidgen` — a fresh unique id for this workflow run\n' +
-  'Return the absolute path from pwd as project_root, whether gen-config succeeded, and the ' +
-  'uuidgen output verbatim as run_nonce.',
+  `4. \`${EVAL_KIT} supports-engine --run\` — whether the installed engine may run this eval\n` +
+  'Return the absolute path from pwd as project_root, whether gen-config succeeded, the ' +
+  'uuidgen output verbatim as run_nonce, and the exit code of command 4 as engine_exit_code ' +
+  'with its combined stdout and stderr verbatim as engine_output.',
   {
     label: 'gen-config',
     model: MODELS.mechanical,
     schema: {
       type: 'object',
       properties: {
-        project_root:  { type: 'string' },
-        gen_config_ok: { type: 'boolean' },
-        run_nonce:     { type: 'string' },
+        project_root:     { type: 'string' },
+        gen_config_ok:    { type: 'boolean' },
+        run_nonce:        { type: 'string' },
+        engine_exit_code: { type: 'number' },
+        engine_output:    { type: 'string' },
       },
-      required: ['project_root', 'gen_config_ok', 'run_nonce'],
+      required: ['project_root', 'gen_config_ok', 'run_nonce', 'engine_exit_code', 'engine_output'],
     },
   }
 )
 if (!genConfig.gen_config_ok) {
   throw new Error(`${EVAL_KIT} gen-config failed — check ${MANIFEST}`)
+}
+// The agent prompt relies on engine behaviour an older mcpgen lacks (probe rejecting an
+// isError result, --timeout), under which it would record error bodies as shapes.
+if (genConfig.engine_exit_code !== 0) {
+  throw new Error(`engine below the run floor: ${String(genConfig.engine_output ?? '').trim()}`)
 }
 const PROJECT_ROOT = genConfig.project_root
 // Claude Code stores a project's sessions under ~/.claude/projects/<slug>, where the slug is

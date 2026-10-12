@@ -81,7 +81,40 @@ Three eval-harness–specific rules the skill fallback does not cover:
 - **Runner generation is not your job.** `{{EVAL_DIR}}/{{SERVER_NAME}}/run.py` is written by the harness's
   own verify stage after you finish, via `mcp-client-kit:generate-mcp-runner`. Do not generate it,
   and do not report its absence as a skipped step or a finding.
-- **No observable success payload:** if every non-empty response from a tool, or every read of a resource, is an error rather than a result — a quota message, an auth failure, a 404 for an object that does not exist, a vendor 5xx — add `"_probe_status": "inconclusive"` to that shape entry in the shapes JSON (a resource's entry is keyed by its URI or template). The cause does not matter and is not recorded; what matters is that the shape was never observed. `verify.py` reads this field — do NOT leave it as plain `"_observed_shape": "str"`, which is indistinguishable from a genuine text-returning tool.
+- **Record why a shape was never observed.** When no probe observed the record shape of a tool
+  or resource you selected, its shape entry in the shapes JSON (a resource's entry is keyed by
+  its URI or template) gets `"_probe_status": "<cause>"` and a `"_probe_detail": "<evidence>"`
+  string. The cause is the **first** of these that fits, spelled exactly as written — they are
+  the causes the skill lists under `## unprobed`:
+
+  | `_probe_status` | When | `_probe_detail` |
+  |---|---|---|
+  | `id-gated` | A required argument takes an id no read-only tool supplied (a job, crawl or monitor id only a mutating tool mints). | The blocking argument and, when known, the producer tool that would mint it. |
+  | `entitlement-gated` | The server says the plan or account lacks the tool. | Its machine-readable class, e.g. `tool_error_class: entitlement_required`, else its message. |
+  | `empty store` | The listing tool or resource returned no items, so no record shape was seen. | What came back, e.g. `11 empty lists`. |
+  | `tool error` | `probe` printed `[probe] tool returned isError: …`. | That line. |
+  | `timeout` | `probe` printed `[probe] timeout: …`. | That line. |
+  | `inconclusive` | The residue: the probe ran but told nothing usable (a quota message, an auth failure, a 404, a vendor 5xx that was not flagged `isError`). | What came back. |
+
+  `verify.py` reads `_probe_status` and never validates or replays an entry that carries it:
+  `id-gated`, `entitlement-gated` and `empty store` are graded N/A, the rest as a coverage gap.
+  Any other value counts as a gap, so do not invent causes. Do NOT leave an unobserved tool as a
+  bare `"_observed_shape": "str"` — that is indistinguishable from a genuine text-returning
+  tool.
+
+  `mcpgen probe` writes **no part file** for a result the tool flagged `isError` or for a call
+  that timed out: it exits 1 and prints the line above. `merge` then has nothing for that tool,
+  so add its entry to the shapes JSON by hand, `return_model: null` plus the two keys above.
+
+  Do **not** run a mutating tool to mint an id for an `id-gated` tool — record the cause and
+  move on. Seeding is the only place a mutating tool runs. Interactive and mutating tools the
+  skill skips by policy are not unprobed: they go under `## mutating-skipped` and get no
+  `_probe_status`.
+
+  A tool that returns the same fixed prose whatever the args — a deprecation or "moved to …"
+  notice, often flagged `[DEPRECATED]` — **was** observed: it answered, deterministically. Keep
+  its `"_observed_shape": "str"` and `-> Any` wrapper, give it no `_probe_status`, and note it as
+  deprecated in `session-overview.md`, quoting the notice.
 
 ### Write session-overview.md
 
@@ -104,6 +137,17 @@ Then continue with:
 - Any interesting or surprising responses (unexpected schema, empty results, errors)
 - Shape decisions for each probed tool and resource: unwrap path chosen, return model name, and why
 - Whether the final generated module parsed cleanly
+
+Keep the skill's two sections, under these exact headings:
+
+- `## unprobed` — one line per tool or resource whose record shape no probe observed: key,
+  cause, detail. Each line must match that entry's `_probe_status` and `_probe_detail` in the
+  shapes JSON. Write `none` under the heading when every selected target was observed.
+- `## mutating-skipped` — the mutating and interactive tools skipped by policy.
+
+Record every failed command and failed probe batch with the error it printed, even when a
+retry succeeded: what failed, why, and what the retry changed. Write "no errors" only when
+nothing failed — a clean retry is the fix, not evidence that the first attempt was clean.
 
 ## Artifact format rules
 

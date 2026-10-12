@@ -41,6 +41,14 @@ DEFAULT_MARKETPLACES_PATH = Path.home() / ".claude" / "plugins" / "known_marketp
 # retires the samples below it.
 SUPPORTED_ENGINE_FLOOR = "0.9.0.dev1"
 
+# Oldest engine a NEW run may use. Separate from the judging floor above: the committed
+# corpus keeps older runs that HEAD must still judge, but agents/server-eval-agent.md is
+# written against this engine's behaviour — `probe` exits 1 and writes no part file for a
+# result flagged `isError` or for a call that outlives `--timeout` — so an older engine
+# would record an error body as a shape. Raise it when the agent prompt relies on newer
+# engine behaviour; it never drops below SUPPORTED_ENGINE_FLOOR.
+RUN_ENGINE_FLOOR = "0.11.0.dev2"
+
 HARNESS_ROOT = Path(__file__).resolve().parent.parent
 
 # Harness sources: a change under any of these can change a verdict. The committed
@@ -66,6 +74,14 @@ def engine_supported(version: str) -> bool:
     """
     try:
         return Version(version) >= Version(SUPPORTED_ENGINE_FLOOR)
+    except InvalidVersion:
+        return False
+
+
+def engine_runnable(version: str) -> bool:
+    """Whether a new eval run may use engine *version*: at or above RUN_ENGINE_FLOOR."""
+    try:
+        return Version(version) >= Version(RUN_ENGINE_FLOOR)
     except InvalidVersion:
         return False
 

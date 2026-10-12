@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from eval_harness.manifest import ServerSpec
 from eval_harness.verify import (
     CheckResult,
+    _is_gap_skip,
     check_ast,
     check_idempotency,
     check_pii,
@@ -546,7 +547,7 @@ def test_check_roundtrip_inconclusive_probes_are_not_by_design(tmp_path: Path) -
 
     result = check_roundtrip(_SPEC_FAKE, tmp_path, shapes)
     assert result.status == "skip", f"Expected skip, got {result.status!r}: {result.detail}"
-    assert result.detail.startswith("probe_inconclusive"), result.detail
+    assert result.detail.startswith("probe_unobserved:"), result.detail
 
 
 def test_check_roundtrip_partial_inconclusive_still_flagged(tmp_path: Path) -> None:
@@ -564,7 +565,7 @@ def test_check_roundtrip_partial_inconclusive_still_flagged(tmp_path: Path) -> N
     )
 
     result = check_roundtrip(_SPEC_FAKE, tmp_path, shapes)
-    assert result.detail.startswith("probe_inconclusive"), result.detail
+    assert result.detail.startswith("probe_unobserved:"), result.detail
 
 
 def test_check_roundtrip_empty_shapes_is_not_by_design(tmp_path: Path) -> None:
@@ -630,7 +631,7 @@ def test_check_roundtrip_inconclusive_shaped_tool_is_flagged(tmp_path: Path) -> 
 
     result = check_roundtrip(_SPEC_FAKE, tmp_path, shapes)
     assert result.status == "skip", f"Expected skip, got {result.status!r}: {result.detail}"
-    assert result.detail.startswith("probe_inconclusive"), result.detail
+    assert result.detail.startswith("probe_unobserved:"), result.detail
 
 
 def test_check_idempotency_flags_partially_malformed_tool_specs(tmp_path: Path) -> None:
@@ -755,7 +756,7 @@ def test_check_roundtrip_uses_healthy_candidate_despite_other_inconclusive_tools
     )
 
     result = check_roundtrip(_SPEC_FAKE, tmp_path, shapes)
-    assert not result.detail.startswith("probe_inconclusive"), (
+    assert not result.detail.startswith("probe_unobserved:"), (
         f"a healthy candidate existed but roundtrip was abandoned: {result.detail}"
     )
     assert result.status == "pass", f"{result.status}: {result.detail}"
@@ -780,25 +781,265 @@ def test_verify_server_missing_shapes_is_a_gap_not_a_pass(tmp_path: Path) -> Non
     assert result["verdict"] == "partial", result["verdict"]
 
 
-def test_probe_inconclusive_detail_states_no_cause() -> None:
-    """_probe_status carries no cause, so neither check may name one.
+def test_unobserved_detail_names_only_the_recorded_causes(tmp_path: Path) -> None:
+    """The detail quotes `_probe_status` and diagnoses nothing of its own.
 
-    The marker is a single opaque flag: a 404 "no such object", an expired
-    token and an exhausted quota all reach it identically. Naming one is a
-    diagnosis the run did not observe, and it is committed into result.json.
+    `inconclusive` is the residue: a 404, an expired token and an exhausted quota
+    all reach it alike, so the committed result.json must not name one of them.
     """
-    import inspect
+    (tmp_path / "testserver.py").write_text(_MODULE_ROUNDTRIP, encoding="utf-8")
+    shapes = tmp_path / "testserver.shapes.json"
+    shapes.write_text(
+        json.dumps({"search": {"return_model": None, "_probe_status": "inconclusive"}}),
+        encoding="utf-8",
+    )
 
-    from eval_harness import verify as verify_mod
+    result = check_roundtrip(_SPEC_FAKE, tmp_path, shapes)
+    assert result.detail == "probe_unobserved: 1 shape(s) never observed — inconclusive: search"
 
-    source = inspect.getsource(verify_mod)
-    for line in source.splitlines():
-        if "probe_inconclusive:" not in line:
-            continue
-        lowered = line.lower()
-        assert "quota" not in lowered and "auth" not in lowered, (
-            f"probe_inconclusive detail names an unobserved cause: {line.strip()}"
-        )
+
+# ---------------------------------------------------------------------------
+# Unobserved shapes: `_probe_status` causes, N/A vs gap
+# ---------------------------------------------------------------------------
+
+_NA_CAUSES = ["id-gated", "entitlement-gated", "empty store"]
+_GAP_CAUSES = ["tool error", "timeout", "inconclusive"]
+
+# get_me is typed and observed. list_jobs is annotated -> Any, so an entry that
+# declares a Job model for it fails signatures whenever it is validated.
+_MODULE_SIG = """\
+from __future__ import annotations
+
+from typing import Any, TypedDict
+
+
+class User(TypedDict):
+    login: str
+
+
+async def get_me(caller: Any, **kwargs: Any) -> User:
+    return {"login": "octocat"}
+
+
+async def list_jobs(caller: Any, **kwargs: Any) -> Any:
+    return {"id": "j1"}
+"""
+
+_OBSERVED_GET_ME = {
+    "return_model": "User",
+    "fields": {"login": "str"},
+    "probed_args": {"owner": "octocat"},
+}
+
+
+def _unobserved_job(status: object) -> dict:
+    """A shaped, read-only entry that would validate badly and replay if it were trusted."""
+    return {
+        "return_model": "Job",
+        "fields": {"id": "str"},
+        "probed_args": {"job_id": "j1"},
+        "_probe_status": status,
+        "_probe_detail": "evidence",
+    }
+
+
+def _write_sig(tmp_path: Path, shapes: dict, module: str = _MODULE_SIG) -> Path:
+    (tmp_path / "testserver.py").write_text(module, encoding="utf-8")
+    path = tmp_path / "testserver.shapes.json"
+    path.write_text(json.dumps(shapes), encoding="utf-8")
+    return path
+
+
+def test_probe_causes_match_the_skill_vocabulary() -> None:
+    """One vocabulary: the skill's `## unprobed` causes, verbatim and in its order."""
+    from eval_harness.verify import PROBE_CAUSES
+
+    assert list(PROBE_CAUSES) == _NA_CAUSES + _GAP_CAUSES
+
+
+@pytest.mark.parametrize("cause", _NA_CAUSES)
+def test_check_signatures_na_cause_excludes_entry_and_checks_the_rest(
+    tmp_path: Path, cause: str
+) -> None:
+    shapes = _write_sig(tmp_path, {"get_me": _OBSERVED_GET_ME, "list_jobs": _unobserved_job(cause)})
+
+    result = check_signatures(tmp_path / "testserver.py", shapes)
+    assert result.status == "pass", f"{result.status}: {result.detail}"
+    assert result.detail == f"probe_env_blocked: 1 shape(s) excluded — {cause}: list_jobs"
+
+
+def test_check_signatures_na_exclusion_still_validates_the_rest(tmp_path: Path) -> None:
+    """N/A drops only its own entry: a broken observed sibling still fails."""
+    broken = {**_OBSERVED_GET_ME, "fields": {"login": "int"}}
+    shapes = _write_sig(tmp_path, {"get_me": broken, "list_jobs": _unobserved_job("id-gated")})
+
+    result = check_signatures(tmp_path / "testserver.py", shapes)
+    assert result.status == "fail", f"{result.status}: {result.detail}"
+    assert "get_me" in result.detail and "list_jobs" not in result.detail, result.detail
+
+
+@pytest.mark.parametrize("cause", _GAP_CAUSES)
+def test_check_signatures_gap_cause_skips_as_gap(tmp_path: Path, cause: str) -> None:
+    shapes = _write_sig(tmp_path, {"get_me": _OBSERVED_GET_ME, "list_jobs": _unobserved_job(cause)})
+
+    result = check_signatures(tmp_path / "testserver.py", shapes)
+    assert result.status == "skip", f"{result.status}: {result.detail}"
+    assert result.detail == f"probe_unobserved: 1 shape(s) never observed — {cause}: list_jobs"
+    assert _is_gap_skip(result)
+
+
+@pytest.mark.parametrize("cause", _NA_CAUSES)
+def test_check_roundtrip_never_replays_na_cause(tmp_path: Path, cause: str) -> None:
+    """With nothing else to replay, an N/A-only server skips as N/A, never by design."""
+    shapes = _write_sig(tmp_path, {"list_jobs": _unobserved_job(cause)})
+
+    result = check_roundtrip(_SPEC_FAKE, tmp_path, shapes)
+    assert result.status == "skip", f"{result.status}: {result.detail}"
+    assert result.detail == f"probe_env_blocked: 1 shape(s) never observed — {cause}: list_jobs"
+    assert not _is_gap_skip(result)
+
+
+@pytest.mark.parametrize("cause", _GAP_CAUSES)
+def test_check_roundtrip_never_replays_gap_cause(tmp_path: Path, cause: str) -> None:
+    shapes = _write_sig(tmp_path, {"list_jobs": _unobserved_job(cause)})
+
+    result = check_roundtrip(_SPEC_FAKE, tmp_path, shapes)
+    assert result.status == "skip", f"{result.status}: {result.detail}"
+    assert result.detail == f"probe_unobserved: 1 shape(s) never observed — {cause}: list_jobs"
+    assert _is_gap_skip(result)
+
+
+@pytest.mark.parametrize("cause", _NA_CAUSES + _GAP_CAUSES)
+def test_check_roundtrip_replays_the_healthy_sibling(tmp_path: Path, cause: str) -> None:
+    """Whatever the cause, an unobserved entry is passed over, not the whole check."""
+    shapes = _write_sig(tmp_path, {"list_jobs": _unobserved_job(cause), "get_me": _OBSERVED_GET_ME})
+
+    result = check_roundtrip(_SPEC_FAKE, tmp_path, shapes)
+    assert result.status == "pass", f"{result.status}: {result.detail}"
+    assert "get_me" in result.detail
+
+
+def test_check_roundtrip_never_replays_an_unobserved_resource(tmp_path: Path) -> None:
+    shapes = _write_sig(
+        tmp_path,
+        {
+            "demo://jobs": {
+                "kind": "resource",
+                "return_model": "Jobs",
+                "fields": {"items": "list"},
+                "_probe_status": "empty store",
+            }
+        },
+    )
+
+    result = check_roundtrip(_SPEC_FAKE, tmp_path, shapes)
+    assert (
+        result.detail == "probe_env_blocked: 1 shape(s) never observed — empty store: demo://jobs"
+    )
+
+
+@pytest.mark.parametrize("status", ["quota", "Empty store", True, 1])
+def test_unknown_probe_status_is_a_gap(tmp_path: Path, status: object) -> None:
+    """A value outside the vocabulary still marks the shape unobserved, as a gap."""
+    shapes = _write_sig(
+        tmp_path, {"get_me": _OBSERVED_GET_ME, "list_jobs": _unobserved_job(status)}
+    )
+
+    sig = check_signatures(tmp_path / "testserver.py", shapes)
+    assert sig.status == "skip" and _is_gap_skip(sig), f"{sig.status}: {sig.detail}"
+    assert "(unrecognized)" in sig.detail, sig.detail
+
+    shapes.write_text(json.dumps({"list_jobs": _unobserved_job(status)}), encoding="utf-8")
+    rt = check_roundtrip(_SPEC_FAKE, tmp_path, shapes)
+    assert rt.status == "skip" and _is_gap_skip(rt), f"{rt.status}: {rt.detail}"
+
+
+@pytest.mark.parametrize("status", ["", None, False])
+def test_falsy_probe_status_is_observed(tmp_path: Path, status: object) -> None:
+    shapes = _write_sig(tmp_path, {"get_me": {**_OBSERVED_GET_ME, "_probe_status": status}})
+
+    result = check_signatures(tmp_path / "testserver.py", shapes)
+    assert result.status == "pass" and result.detail == "", f"{result.status}: {result.detail}"
+
+
+def test_mixed_na_and_gap_causes_gap_wins(tmp_path: Path) -> None:
+    shapes = _write_sig(
+        tmp_path,
+        {
+            "list_jobs": _unobserved_job("id-gated"),
+            "get_monitor": _unobserved_job("timeout"),
+            "get_me": {**_OBSERVED_GET_ME, "_probe_status": "empty store"},
+        },
+    )
+    detail = (
+        "probe_unobserved: 3 shape(s) never observed — "
+        "id-gated: list_jobs; empty store: get_me; timeout: get_monitor"
+    )
+
+    sig = check_signatures(tmp_path / "testserver.py", shapes)
+    assert (sig.status, sig.detail) == ("skip", detail)
+    rt = check_roundtrip(_SPEC_FAKE, tmp_path, shapes)
+    assert (rt.status, rt.detail) == ("skip", detail)
+
+
+def test_unobserved_detail_is_deterministic(tmp_path: Path) -> None:
+    """Causes in vocabulary order, unknown ones last, keys sorted — whatever the file order."""
+    entries = {
+        "c": "inconclusive",
+        "b": "timeout",
+        "a2": "tool error",
+        "zz": "quota",
+        "a1": "tool error",
+        "z": "id-gated",
+    }
+    expected = (
+        "probe_unobserved: 6 shape(s) never observed — id-gated: z; tool error: a1, a2; "
+        "timeout: b; inconclusive: c; 'quota' (unrecognized): zz"
+    )
+    for order in (list(entries), sorted(entries), sorted(entries, reverse=True)):
+        shapes = _write_sig(tmp_path, {k: _unobserved_job(entries[k]) for k in order})
+        assert check_signatures(tmp_path / "testserver.py", shapes).detail == expected
+        assert check_roundtrip(_SPEC_FAKE, tmp_path, shapes).detail == expected
+
+
+def _verify_one(tmp_path: Path, shapes: dict) -> dict:
+    spec = ServerSpec(name="probed", transport="stdio", launch="echo hi", auth="none")
+    d = tmp_path / "probed"
+    d.mkdir()
+    (d / "probed.py").write_text(
+        "from typing import Any\n\nasync def list_jobs(caller: Any) -> Any:\n    return None\n",
+        encoding="utf-8",
+    )
+    (d / "probed.shapes.json").write_text(json.dumps(shapes), encoding="utf-8")
+    return verify_server(spec, base_dir=tmp_path)
+
+
+@pytest.mark.parametrize("cause", _NA_CAUSES)
+def test_verify_server_na_cause_keeps_pass(tmp_path: Path, cause: str) -> None:
+    """The environment blocking a probe is not a skill gap: the verdict stays pass."""
+    result = _verify_one(tmp_path, {"list_jobs": {"return_model": None, "_probe_status": cause}})
+    assert result["checks"]["signatures"] == "pass", result["check_details"]
+    assert result["check_details"]["signatures"].startswith("probe_env_blocked:")
+    assert result["check_details"]["roundtrip"].startswith("probe_env_blocked:")
+    assert result["verdict"] == "pass", result
+
+
+@pytest.mark.parametrize("cause", _GAP_CAUSES)
+def test_verify_server_gap_cause_downgrades_verdict(tmp_path: Path, cause: str) -> None:
+    result = _verify_one(tmp_path, {"list_jobs": {"return_model": None, "_probe_status": cause}})
+    assert result["checks"]["signatures"] == "skip"
+    assert result["verdict"] == "partial", result
+
+
+def test_old_probe_inconclusive_detail_still_classifies_as_gap() -> None:
+    """result.json files written before causes existed keep their gap reading."""
+    old = CheckResult(
+        name="roundtrip",
+        status="skip",
+        detail="probe_inconclusive: 1 tool(s) had no observable success payload "
+        "— shapes unknown: search",
+    )
+    assert _is_gap_skip(old)
 
 
 # ── Roundtrip retry ──────────────────────────────────────────────────────────

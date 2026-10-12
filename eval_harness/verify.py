@@ -106,6 +106,76 @@ def _split_entries(shapes: dict[str, Any]) -> tuple[dict[str, Any], dict[str, An
     return tools, resources
 
 
+# ── Unobserved shapes ─────────────────────────────────────────────────────────
+
+# Values of a shapes entry's `_probe_status`: why no probe observed its shape. These are
+# the generate-mcp-wrappers skill's `## unprobed` causes, verbatim and in its order, so
+# the overview and the shapes file share one vocabulary. `_probe_status` is an eval-kit
+# convention — mcpgen never reads it — and an optional `_probe_detail` string carries the
+# evidence (the blocking arg, the quoted entitlement class, the printed error line).
+PROBE_CAUSES = (
+    "id-gated",
+    "entitlement-gated",
+    "empty store",
+    "tool error",
+    "timeout",
+    "inconclusive",
+)
+
+# Causes where the environment, not the skill, kept a shape from being observed: an id
+# only a mutating tool mints, a plan the account lacks, a store holding no records. Such
+# entries are left out of checking without turning the check into a gap. Every other
+# cause, an unrecognized value included, is a gap.
+_NA_CAUSES = frozenset({"id-gated", "entitlement-gated", "empty store"})
+
+# Detail prefixes for the two classes. The gap prefix is in _GAP_SKIP_PREFIXES; the N/A
+# one is not, and also heads a passing check's detail to say what it left out.
+_UNOBSERVED_GAP = "probe_unobserved"
+_UNOBSERVED_NA = "probe_env_blocked"
+
+
+def _unobserved(shape: Any) -> str | None:
+    """The cause an entry records for never being observed, or None if it was observed.
+
+    Any truthy `_probe_status` marks the shape unobserved. A value outside PROBE_CAUSES
+    is returned as written, and classifies as a gap, like `inconclusive`.
+    """
+    status = shape.get("_probe_status") if isinstance(shape, dict) else None
+    if not status:
+        return None
+    return status if isinstance(status, str) else json.dumps(status)
+
+
+def _unobserved_entries(shapes: dict[str, Any]) -> dict[str, str]:
+    """Every unobserved entry of *shapes*, key -> cause."""
+    return {key: cause for key, entry in shapes.items() if (cause := _unobserved(entry))}
+
+
+def _is_gap_cause(cause: str) -> bool:
+    return cause not in _NA_CAUSES
+
+
+def _describe_unobserved(entries: dict[str, str]) -> str:
+    """`<cause>: <key>, <key>; <cause>: <key>` — deterministic for identical input.
+
+    Causes follow PROBE_CAUSES; unrecognized ones come after, sorted and marked. Keys
+    are sorted within each cause.
+    """
+    by_cause: dict[str, list[str]] = {}
+    for key, cause in entries.items():
+        by_cause.setdefault(cause, []).append(key)
+    rank = {cause: i for i, cause in enumerate(PROBE_CAUSES)}
+    ordered = sorted(by_cause, key=lambda c: (rank.get(c, len(PROBE_CAUSES)), c))
+    return "; ".join(
+        f"{c if c in rank else f'{c!r} (unrecognized)'}: {', '.join(sorted(by_cause[c]))}"
+        for c in ordered
+    )
+
+
+def _unobserved_detail(prefix: str, entries: dict[str, str], what: str) -> str:
+    return f"{prefix}: {len(entries)} shape(s) {what} — {_describe_unobserved(entries)}"
+
+
 # ── Check 1: AST ──────────────────────────────────────────────────────────────
 
 
@@ -260,6 +330,10 @@ def check_signatures(server_py: Path, shapes_json: Path) -> CheckResult:
     entries need one @overload per typed variant. Matching per function rather
     than searching the whole file keeps one entry's annotation from vouching for
     another's.
+
+    An unobserved entry (`_probe_status` set) is never validated: its shape is
+    unknown. One whose cause is a gap skips the whole check as a gap; N/A causes
+    only drop their own entries, and a pass says which.
     """
     try:
         source = server_py.read_text(encoding="utf-8")
@@ -271,14 +345,10 @@ def check_signatures(server_py: Path, shapes_json: Path) -> CheckResult:
     except (OSError, json.JSONDecodeError) as e:
         return skip_("signatures", f"Could not load shapes.json: {e}")
 
-    inconclusive = [t for t, s in shapes.items() if s.get("_probe_status") == "inconclusive"]
-    if inconclusive:
-        names = ", ".join(inconclusive)
-        n = len(inconclusive)
+    unobserved = _unobserved_entries(shapes)
+    if any(_is_gap_cause(cause) for cause in unobserved.values()):
         return skip_(
-            "signatures",
-            f"probe_inconclusive: {n} tool(s) had no observable success payload "
-            f"— shapes unknown: {names}",
+            "signatures", _unobserved_detail(_UNOBSERVED_GAP, unobserved, "never observed")
         )
 
     try:
@@ -288,7 +358,7 @@ def check_signatures(server_py: Path, shapes_json: Path) -> CheckResult:
 
     failures: list[str] = []
     for key, shape in shapes.items():
-        if isinstance(shape, dict):
+        if isinstance(shape, dict) and key not in unobserved:
             failures.extend(_signature_problems(key, shape, source, index))
 
     # Check imports when return models are present
@@ -300,6 +370,8 @@ def check_signatures(server_py: Path, shapes_json: Path) -> CheckResult:
 
     if failures:
         return fail_("signatures", "; ".join(failures), extra={"failures": failures})
+    if unobserved:
+        return pass_("signatures", _unobserved_detail(_UNOBSERVED_NA, unobserved, "excluded"))
     return pass_("signatures")
 
 
@@ -721,14 +793,14 @@ def check_roundtrip(spec: ServerSpec, server_dir: Path, shapes_json: Path) -> Ch
     candidate_name: str | None = None
     candidate_shape: dict[str, Any] | None = None
     for tool_name, shape in tool_shapes.items():
-        # An inconclusive probe invalidates every reading of that shape, including
-        # a return_model inferred from an error body, so it must never be
+        # An unobserved shape, whatever the cause, invalidates every reading of it,
+        # including a return_model inferred from an error body, so it must never be
         # replayed live. Note this check is deliberately narrower than the one in
         # check_signatures: that check validates EVERY shape against the module, so
-        # a single unknown shape sinks it; roundtrip only needs ONE trustworthy tool,
-        # so a blocked sibling must not forfeit otherwise-real coverage. The gap is
+        # a single gap sinks it; roundtrip only needs ONE trustworthy tool, so an
+        # unobserved sibling must not forfeit otherwise-real coverage. The cause is
         # reported below, but only when no healthy candidate survives.
-        if shape.get("_probe_status") == "inconclusive":
+        if _unobserved(shape):
             continue
         if shape.get("return_model") is not None and not _is_mutating(tool_name):
             candidate_name = tool_name
@@ -736,11 +808,11 @@ def check_roundtrip(spec: ServerSpec, server_dir: Path, shapes_json: Path) -> Ch
             break
 
     # Fallback: a shaped resource. Reading one never changes the server, so there
-    # is no mutating classification to apply; the inconclusive rule still holds.
+    # is no mutating classification to apply; the unobserved rule still holds.
     is_resource = False
     if candidate_name is None:
         for key, shape in resource_shapes.items():
-            if shape.get("_probe_status") == "inconclusive":
+            if _unobserved(shape):
                 continue
             if shape.get("return_model") is not None:
                 candidate_name, candidate_shape, is_resource = key, shape, True
@@ -750,19 +822,19 @@ def check_roundtrip(spec: ServerSpec, server_dir: Path, shapes_json: Path) -> Ch
         # Distinguish "nothing to replay by design" from a real coverage gap:
         # a server whose every tool returns prose has no typed return to check,
         # which is the expected terminal state — not a near-miss. Both of the
-        # guards below must come first: "by design" is a positive claim about the
-        # server, and neither an empty shapes file nor a probe blocked by quota or
-        # auth establishes it.
+        # guards below must come first: "by design" and "only mutating" are positive
+        # claims about every shape, and neither an empty shapes file nor a shape no
+        # probe observed establishes them. A gap cause outranks an N/A one.
         if not shapes:
             return skip_("roundtrip", "shapes_json_empty")
-        inconclusive = [t for t, sh in shapes.items() if sh.get("_probe_status") == "inconclusive"]
-        if inconclusive:
-            n = len(inconclusive)
-            names = ", ".join(inconclusive)
+        unobserved = _unobserved_entries(shapes)
+        if any(_is_gap_cause(cause) for cause in unobserved.values()):
             return skip_(
-                "roundtrip",
-                f"probe_inconclusive: {n} tool(s) had no observable success "
-                f"payload — shapes unknown: {names}",
+                "roundtrip", _unobserved_detail(_UNOBSERVED_GAP, unobserved, "never observed")
+            )
+        if unobserved:
+            return skip_(
+                "roundtrip", _unobserved_detail(_UNOBSERVED_NA, unobserved, "never observed")
             )
         # A shaped resource would have been picked above, so only tools remain here.
         if any(shape.get("return_model") is not None for shape in tool_shapes.values()):
@@ -984,6 +1056,8 @@ def _compute_modes_hit(shapes: dict[str, Any] | None) -> list[str]:
 # report the better verdict.
 _GAP_SKIP_PREFIXES = (
     "shapes_json_empty",
+    f"{_UNOBSERVED_GAP}:",
+    # Emitted before `_probe_status` carried a cause; kept so older results classify.
     "probe_inconclusive",
     "no shapes.json found",
     "Could not load shapes.json",
