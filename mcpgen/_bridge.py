@@ -43,6 +43,7 @@ import sys
 import threading
 import time
 import warnings
+import weakref
 import webbrowser
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
@@ -69,6 +70,7 @@ from mcp.types import (
     METHOD_NOT_FOUND,
     BlobResourceContents,
     CallToolResult,
+    InitializeResult,
     PaginatedRequestParams,
     ReadResourceResult,
     TextResourceContents,
@@ -1918,6 +1920,23 @@ async def _open_http(url: str, *, headers: dict[str, str] | None = None, auth: h
             yield streams
 
 
+_INITIALIZE_RESULTS: weakref.WeakKeyDictionary[Any, InitializeResult] = weakref.WeakKeyDictionary()
+"""The ``InitializeResult`` of each live session ``session()`` yields; ``ClientSession`` keeps only its capabilities."""
+
+
+async def _initialize(s: ClientSession) -> None:
+    """Run the initialize handshake on *s* and record its result for ``initialize_result``."""
+    _INITIALIZE_RESULTS[s] = await s.initialize()
+
+
+def initialize_result(s: Any) -> InitializeResult | None:
+    """The ``InitializeResult`` the server answered *s*'s handshake with: server info and instructions.
+
+    None for a session that ``session()`` did not open.
+    """
+    return _INITIALIZE_RESULTS.get(s)
+
+
 @asynccontextmanager
 async def _http_session(
     server_name: str,
@@ -1963,7 +1982,7 @@ async def _http_session(
 
     async with _open_http(server_url, auth=provider) as (read, write, _):
         async with ClientSession(read, write) as s:
-            await s.initialize()
+            await _initialize(s)
             yield s
 
 
@@ -1984,7 +2003,7 @@ async def _stdio_session(command: str, args: list[str], env: dict[str, str] | No
     params = StdioServerParameters(command=command, args=args, env=env)
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as s:
-            await s.initialize()
+            await _initialize(s)
             yield s
 
 
@@ -1996,7 +2015,7 @@ async def _static_headers_session(url: str, headers: dict[str, str]):
     """
     async with _open_http(url, headers=headers) as (read, write, _):
         async with ClientSession(read, write) as s:
-            await s.initialize()
+            await _initialize(s)
             yield s
 
 
@@ -2098,7 +2117,7 @@ async def session(
         # Raw URL, no auth
         async with _open_http(server) as (read, write, _):
             async with ClientSession(read, write) as s:
-                await s.initialize()
+                await _initialize(s)
                 yield s
 
 

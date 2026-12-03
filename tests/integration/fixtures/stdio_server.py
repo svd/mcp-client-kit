@@ -2,8 +2,8 @@
 
 Deliberately small and deterministic: no clock, no randomness, no network.
 Besides the tools it serves three resources: a JSON text resource, a binary
-one (FastMCP sends ``bytes`` as a base64 blob) and a URI template. Run
-directly (`python tests/integration/fixtures/stdio_server.py`) or via
+one (FastMCP sends ``bytes`` as a base64 blob) and a URI template, and its
+initialize result carries instructions. Run directly (`python tests/integration/fixtures/stdio_server.py`) or via
 `mcpgen ... --stdio "python tests/integration/fixtures/stdio_server.py"`.
 """
 
@@ -16,7 +16,7 @@ import anyio
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
-mcp = FastMCP("demo")
+mcp = FastMCP("demo", instructions="Call greet before add.\nRecord ids are lowercase.")
 
 
 @mcp.tool()

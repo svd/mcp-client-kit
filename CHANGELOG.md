@@ -2,6 +2,14 @@
 
 ## [Unreleased] — 0.13.0
 
+### Added
+
+- **`mcpgen instructions <server>`** prints the instructions a server sends in its
+  initialize result, which an MCP client hands to the model and `mcpgen` exposed nowhere
+  before. Plain text on stdout; `--json` prints `{server, name, version, protocolVersion,
+  instructions}`. A server that sends none prints nothing on stdout, a note on stderr, and
+  exits 0. It takes the same connection flags as `list` and fails the same way.
+
 ## [0.12.0] — 2026-11-17
 
 ### Added
