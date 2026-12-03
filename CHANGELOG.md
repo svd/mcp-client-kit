@@ -1,6 +1,23 @@
 # Changelog
 
-## [Unreleased] — 0.14.0
+## [Unreleased] — 0.15.0
+
+## [0.14.0] — 2026-12-03
+
+### Added
+
+- **Server drop-in files in `~/.mcpgen/servers.d/`.** After the main config, mcpgen reads
+  every `servers.d/*.json` in file-name order and adds the servers no earlier file names. The
+  main config wins a name clash, then the earlier drop-in; each clash is reported on stderr. A
+  catalog, such as one a plugin ships, can live in its own file there and be replaced whole
+  without touching the user's config. `--config` still reads its one file alone.
+
+- **`call-mcp-server` plugin skill.** Answers a question with live calls through `mcpgen` when
+  the session has no working native MCP tool for the server: read the server's instructions,
+  list its tools, read the chosen tool's schema, call it with `--out`, check the exit code,
+  then read the payload. Writes wait for the user's yes, server text is treated as data, and
+  payloads stay outside the project. It covers setup (install, missing config entry, login)
+  and the common failures.
 
 ## [0.13.0] — 2026-12-03
 

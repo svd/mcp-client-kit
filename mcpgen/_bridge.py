@@ -239,12 +239,16 @@ def _keyring_clear_raw() -> None:
 #   1. $MCPGEN_SERVERS                        (explicit path)
 #   2. ~/.mcpgen/servers.json                 ({"name": "url", ...} or mcpServers)
 #   3. ./.mcp.json                            (Claude Code format: {"mcpServers": {...}})
-# Any name not found here is treated as a raw URL (no auth). See servers.example.json.
+# The first readable one is the main config. Every ~/.mcpgen/servers.d/*.json is then read,
+# in name order, and adds the servers the main config and earlier drop-ins do not name; an
+# explicit config_path reads that file alone. Any name not found is treated as a raw URL
+# (no auth). See servers.example.json.
 _SERVERS_CONFIG_ENV = "MCPGEN_SERVERS"
 _SERVERS_SEARCH = [
     Path.home() / ".mcpgen" / "servers.json",
     Path.cwd() / ".mcp.json",
 ]
+_SERVERS_DROPIN_DIR = Path.home() / ".mcpgen" / "servers.d"
 _servers_cache: dict[str, str] | None = None
 # Per-server OAuth client_name overrides, keyed by server name. Populated alongside
 # _servers_cache by servers(). A server with no override in config is absent here and
@@ -425,7 +429,6 @@ def servers(*, refresh: bool = False, config_path: str | Path | None = None) -> 
     search-order fallback) and always fresh, bypassing the cache.  A missing or
     unparseable explicit config raises rather than silently returning an empty dict.
     """
-    global _servers_cache, _client_names_cache, _stdio_cache, _headers_cache, _types_cache, _static_clients_cache
     if config_path is None and _servers_cache is not None and not refresh:
         return _servers_cache
     if config_path is not None:
@@ -434,30 +437,77 @@ def servers(*, refresh: bool = False, config_path: str | Path | None = None) -> 
         if not path.exists():
             raise FileNotFoundError(f"config not found: {config_path}")
         try:
-            raw = json.loads(path.read_text())
-            _servers_cache, _client_names_cache, _stdio_cache, _headers_cache = _parse_servers(raw)
-            _types_cache = _parse_server_types(raw)
-            _static_clients_cache = _parse_static_clients(raw)
+            block = _read_server_block(path)
         except (json.JSONDecodeError, OSError, AttributeError) as e:
             raise ValueError(f"failed to parse config {path}: {e}") from e
-        return _servers_cache
+        return _load_registry(block)
     candidates: list[Path] = []
     if os.environ.get(_SERVERS_CONFIG_ENV):
         candidates.append(Path(os.environ[_SERVERS_CONFIG_ENV]))
     candidates += _SERVERS_SEARCH
+    block, owner = {}, {}
     for path in candidates:
         if path.exists():
             try:
-                raw = json.loads(path.read_text())
-                _servers_cache, _client_names_cache, _stdio_cache, _headers_cache = _parse_servers(raw)
-                _types_cache = _parse_server_types(raw)
-                _static_clients_cache = _parse_static_clients(raw)
-                return _servers_cache
+                block = _read_server_block(path)
             except (json.JSONDecodeError, OSError, AttributeError):
                 continue
-    _servers_cache, _client_names_cache, _stdio_cache, _headers_cache = {}, {}, {}, {}
-    _types_cache = {}
-    _static_clients_cache = {}
+            owner = dict.fromkeys(block, path)
+            break
+    _add_dropins(block, owner)
+    return _load_registry(block)
+
+
+def _read_server_block(path: Path) -> dict:
+    """The server entries of the config at *path*: its ``mcpServers`` mapping, or the whole
+    file in the flat ``{"name": "url"}`` form. Raises AttributeError when either is not a
+    mapping, and whatever the read or the JSON parse raises."""
+    raw = json.loads(path.read_text())
+    if not isinstance(raw, dict):
+        raise AttributeError(f"expected a JSON object, got {type(raw).__name__}")
+    block = raw.get("mcpServers", raw)
+    if not isinstance(block, dict):
+        raise AttributeError(f"expected mcpServers to be an object, got {type(block).__name__}")
+    return dict(block)
+
+
+def _add_dropins(block: dict, owner: dict[str, Path]) -> None:
+    """Add the entries of each ``_SERVERS_DROPIN_DIR/*.json``, in name order, to *block*.
+
+    A name *block* already holds keeps its entry, so the main config wins over every drop-in
+    and an earlier drop-in over a later one; each clash is printed with both files. *owner*
+    maps each name to the file its entry came from. A drop-in that cannot be read or is not a
+    server mapping is skipped with a note. Notes are printed, not ``warnings.warn``, for the
+    reason ``_report_unlocked`` gives.
+    """
+    try:
+        paths = sorted(p for p in _SERVERS_DROPIN_DIR.glob("*.json") if p.is_file())
+    except OSError:
+        return
+    for path in paths:
+        try:
+            entries = _read_server_block(path)
+        except (json.JSONDecodeError, OSError, AttributeError) as e:
+            print(f"[mcpgen] note: skipping server drop-in {path}: {e}", file=sys.stderr)
+            continue
+        for name, entry in entries.items():
+            if name in block:
+                print(
+                    f"[mcpgen] note: server {name!r} in {path} is shadowed by {owner[name]}",
+                    file=sys.stderr,
+                )
+                continue
+            block[name] = entry
+            owner[name] = path
+
+
+def _load_registry(block: dict) -> dict[str, str]:
+    """Fill the server caches from the merged server entries *block*; return the {name: url} registry."""
+    global _servers_cache, _client_names_cache, _stdio_cache, _headers_cache, _types_cache, _static_clients_cache
+    raw = {"mcpServers": block}
+    _servers_cache, _client_names_cache, _stdio_cache, _headers_cache = _parse_servers(raw)
+    _types_cache = _parse_server_types(raw)
+    _static_clients_cache = _parse_static_clients(raw)
     return _servers_cache
 
 
