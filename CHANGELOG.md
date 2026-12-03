@@ -2,6 +2,14 @@
 
 ## [Unreleased] — 0.14.0
 
+### Added
+
+- **Server drop-in files in `~/.mcpgen/servers.d/`.** After the main config, mcpgen reads
+  every `servers.d/*.json` in file-name order and adds the servers no earlier file names. The
+  main config wins a name clash, then the earlier drop-in; each clash is reported on stderr. A
+  catalog, such as one a plugin ships, can live in its own file there and be replaced whole
+  without touching the user's config. `--config` still reads its one file alone.
+
 ## [0.13.0] — 2026-12-03
 
 ### Added

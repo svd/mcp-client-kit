@@ -186,6 +186,14 @@ Config resolves relative to your **current working directory**. Search order (fi
 3. `~/.mcpgen/servers.json` — user-global fallback
 4. `./.mcp.json` in cwd — Claude Code format
 
+**Drop-in files.** After the main config (items 2–4), mcpgen reads every
+`~/.mcpgen/servers.d/*.json`, in file-name order. Each file takes either format below and adds
+the servers no earlier file names: the main config wins a name clash, then the drop-in whose
+name sorts first, and every clash is reported on stderr with both files. A file that cannot be
+read is skipped with a note. `--config <path>` reads that one file and no drop-ins. mcpgen
+never writes into `servers.d`: a tool that ships a server catalog owns its own file there and
+replaces it whole, leaving your main config untouched.
+
 Copy the bundled template and edit:
 
 ```bash

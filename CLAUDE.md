@@ -70,7 +70,7 @@ The skill is `/mcp-client-kit:generate-mcp-wrappers`. It requires `mcpgen` on PA
 
 ## Server config
 
-`servers.example.json` → copy to `servers.json` (or set `$MCPGEN_SERVERS`). Config is `{"mcpServers": {"name": {"type": "http", "url": "..."}}}` — same shape as Claude Code's MCP config.
+`servers.example.json` → copy to `servers.json` (or set `$MCPGEN_SERVERS`). Config is `{"mcpServers": {"name": {"type": "http", "url": "..."}}}` — same shape as Claude Code's MCP config. Every `~/.mcpgen/servers.d/*.json` is read after the main config and adds the names it lacks (`--config` skips them).
 
 ## Credentials
 
