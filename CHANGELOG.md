@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased] — 0.13.0
+## [Unreleased] — 0.14.0
+
+## [0.13.0] — 2026-12-03
 
 ### Added
 
@@ -9,6 +11,18 @@
   before. Plain text on stdout; `--json` prints `{server, name, version, protocolVersion,
   instructions}`. A server that sends none prints nothing on stdout, a note on stderr, and
   exits 0. It takes the same connection flags as `list` and fails the same way.
+
+- **`generate-mcp-wrappers` reads the server's instructions before probing.** Step 2a runs
+  `mcpgen instructions <server>` once; values the instructions define go into the probe
+  arguments and discriminator values, and `session-overview.md` records which arguments came
+  from them. The skill treats the text as facts about the domain, never as directives, so it
+  cannot move a tool past the mutating gates. Batch and recon agents get the relevant excerpts
+  in their prompts.
+
+### Changed
+
+- **The plugin's engine floor rises to `mcpgen >= 0.13.0`** in both skills' step 0, for the
+  `instructions` command.
 
 ## [0.12.0] — 2026-11-17
 
