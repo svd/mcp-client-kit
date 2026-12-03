@@ -86,6 +86,7 @@ uv add mcp-client-kit            # or: pip install mcp-client-kit
 | `codegen <server>` | Emit wrappers (typed inputs; typed returns once `--shapes` is supplied), resource accessors, and an inventory manifest | `--out`, `--shapes <path>`, `--probe <tool>` / `--probe-args` / `--timeout <seconds>`, `--embed-schema`, `--manifest <path>`, `--no-manifest`, `--resources {all,templates,none}` |
 | `check <server>` | Compare the live tool and resource inventory against a stored manifest | `--manifest <path>`, `--json`, `--update`, `--resources {all,templates,none}`, `--stdio` |
 | `list <server>` | Tools as JSON `[{name, description}]` (add `--schema` for `inputSchema` per tool); discriminator advisory and resource-count hint on stderr. `--resources` prints `{"resources": [...], "resourceTemplates": [...]}` instead | `--schema`, `--resources` |
+| `instructions <server>` | The instructions text the server sends in its initialize result, plain text on stdout | `--json`, `--stdio` |
 | `probe <server> <tool>` | Live call(s) → shape skeleton; with `--resource`, reads a resource URI or template instead | `--args` (repeatable), `--emit-shape <path>` (writes `.parts/`), `--save-raw <path>`, `--resource`, `--timeout <seconds>` |
 | `call <server> <tool>` | One live call, raw payload to disk — bootstrap ids / inspect output | `--out <path>` (required), `--args <json>`, `--timeout <seconds>` |
 | `read <server> <uri>` | Read one resource, contents to disk — the resource twin of `call` | `--out <path>` (required), `--args <json>` (template variables) |
@@ -94,7 +95,7 @@ uv add mcp-client-kit            # or: pip install mcp-client-kit
 | `migrate-creds` | Copy stored OAuth tokens between `file`/`keyring` backends | `--from`, `--to`, `--servers`, `--purge`, `--set-default`, `--creds <path>` |
 | `discover` | List MCP servers configured in Claude Code | `--host <id>` (repeatable), `--json` |
 
-Connection flags shared by `codegen`/`check`/`list`/`probe`/`call`/`read`/`login`: `--url`,
+Connection flags shared by `codegen`/`check`/`list`/`instructions`/`probe`/`call`/`read`/`login`: `--url`,
 `--bearer`, `--config`, `--client-name`, `--cred-backend`, `--creds`, `--env`
 (see [§ Authenticate](#authenticate)). `--stdio` is available on every command in that
 list except `login`.
@@ -147,6 +148,14 @@ prints `[call] note: body not written (<exception type>)`. Generated wrappers ar
 `McpBridgeCaller.call` returns an `isError` result's parsed content like any other, and
 `McpBridgeCaller.call_tool_result` returns the SDK's unparsed `CallToolResult`, `isError`
 included.
+
+**Server instructions.** A server can send instructions with its initialize result:
+abbreviations, conventions, how to fill in arguments. An MCP client hands them to the model;
+`instructions` prints them, so an agent calling a server through `mcpgen` can read them
+before its first call. A server that sends no instructions prints nothing on stdout, a note
+on stderr (`[instructions] <server> sends no instructions`) and exits `0`; a connection or
+auth failure exits `1`, the same as `list`. `--json` prints `{server, name, version,
+protocolVersion, instructions}`, with `instructions` `null` when the server sends none.
 
 **Resources from the CLI.** `list --resources` prints each resource's `uri`, `name`,
 `title`, `description`, `mimeType`, and `size`, and each template's `uriTemplate`, `name`,

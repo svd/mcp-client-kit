@@ -310,3 +310,23 @@ def test_old_manifest_without_resource_sections_is_advised_then_tracked(tmp_path
     report = capsys.readouterr().out
     assert "not tracked" not in report
     assert report.strip() == "No drift."
+
+
+def test_instructions_prints_the_servers_initialize_instructions(stdio_cmd, capsys):
+    assert main(["instructions", "demo", "--stdio", stdio_cmd]) == 0
+    assert capsys.readouterr().out == "Call greet before add.\nRecord ids are lowercase.\n"
+
+    assert main(["instructions", "demo", "--stdio", stdio_cmd, "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["server"] == "demo"
+    assert payload["name"] == "demo"
+    assert payload["instructions"] == "Call greet before add.\nRecord ids are lowercase."
+    assert payload["protocolVersion"]
+    assert "version" in payload
+
+
+def test_instructions_of_a_server_without_them_prints_nothing(changed_stdio_cmd, capsys):
+    assert main(["instructions", "demo", "--stdio", changed_stdio_cmd]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "sends no instructions" in captured.err

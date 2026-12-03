@@ -28,7 +28,14 @@ from urllib.parse import quote as _url_quote
 
 import anyio
 from mcp.shared.exceptions import McpError
-from mcp.types import CallToolResult, EmbeddedResource, ReadResourceResult, TextContent, TextResourceContents
+from mcp.types import (
+    CallToolResult,
+    EmbeddedResource,
+    InitializeResult,
+    ReadResourceResult,
+    TextContent,
+    TextResourceContents,
+)
 
 from . import _bridge, codegen, discovery
 from . import manifest as manifest_mod
@@ -1615,6 +1622,60 @@ def _cmd_list(ns: argparse.Namespace) -> int:
     return 0
 
 
+async def _server_info(server: str, **conn: Any) -> InitializeResult:
+    """Open a session to *server* and return the ``InitializeResult`` of its handshake."""
+    async with _bridge.session(server, **conn) as s:
+        result = _bridge.initialize_result(s)
+    if result is None:
+        raise RuntimeError(f"session to {server!r} recorded no initialize result")
+    return result
+
+
+def _cmd_instructions(ns: argparse.Namespace) -> int:
+    """Print the instructions a server sends in its initialize result.
+
+    Plain text by default; with --json, {server, name, version, protocolVersion,
+    instructions}. A server that sends no instructions (or an empty string)
+    prints nothing on stdout (``"instructions": null`` with --json), notes it on
+    stderr and exits 0, so a script tells "none" from a failure by the exit code.
+    """
+    conn = dict(
+        cmd=getattr(ns, "stdio", None),
+        url=ns.url,
+        bearer=ns.bearer,
+        client_name=ns.client_name,
+        config_path=ns.config,
+        cred_backend=ns.cred_backend,
+        creds_path=_creds_path(ns),
+        env=_parse_env(ns),
+    )
+    try:
+        result = asyncio.run(_server_info(ns.server, **conn))
+    except (FileNotFoundError, ValueError, McpError) as exc:
+        print(f"[instructions] error: {_bridge._describe(exc)}", file=sys.stderr)
+        return 1
+    except BaseExceptionGroup as exc:
+        _check_reportable(exc)
+        print(f"[instructions] error: {_bridge._describe(exc)}", file=sys.stderr)
+        return 1
+
+    instructions = result.instructions or None
+    if getattr(ns, "json", False):
+        payload = {
+            "server": ns.server,
+            "name": result.serverInfo.name,
+            "version": result.serverInfo.version,
+            "protocolVersion": result.protocolVersion,
+            "instructions": instructions,
+        }
+        sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+    elif instructions is not None:
+        sys.stdout.write(instructions if instructions.endswith("\n") else instructions + "\n")
+    if instructions is None:
+        print(f"[instructions] {ns.server} sends no instructions", file=sys.stderr)
+    return 0
+
+
 # Exit contract for `mcpgen check`. Deliberately different from the other
 # subcommands, which return 1 for operational failures: here 1 means drift and
 # only drift, so a CI job with a dead token or an unreachable server can never
@@ -2179,6 +2240,23 @@ def main(argv: list[str] | None = None) -> int:
     ls.add_argument("--stdio", metavar="CMD", help="use stdio transport: 'python server.py' (no auth)")
     _add_conn_args(ls)
     ls.set_defaults(func=_cmd_list)
+
+    ins = sub.add_parser(
+        "instructions",
+        help="print the instructions a server sends in its initialize result",
+        description="Prints the instructions as plain text. A server that sends none prints nothing on "
+        "stdout, a note on stderr, and exits 0.",
+    )
+    ins.add_argument("server", help="server name (e.g. acme) or URL")
+    ins.add_argument(
+        "--json",
+        action="store_true",
+        help="print {server, name, version, protocolVersion, instructions} from the initialize result; "
+        "instructions is null when the server sends none",
+    )
+    ins.add_argument("--stdio", metavar="CMD", help="use stdio transport: 'python server.py' (no auth)")
+    _add_conn_args(ins)
+    ins.set_defaults(func=_cmd_instructions)
 
     ck = sub.add_parser(
         "check",
