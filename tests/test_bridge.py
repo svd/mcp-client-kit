@@ -4457,7 +4457,7 @@ def test_cli_login_headless_flag(argv_flag, expected):
 
     login_mock = AsyncMock()
     with patch("mcpgen._bridge.login", login_mock):
-        assert main(["login", "acme", *argv_flag]) == 0
+        assert main(["login", "acme", "--force", *argv_flag]) == 0
     assert login_mock.await_args.kwargs["headless"] is expected
 
 
@@ -4470,7 +4470,7 @@ def test_cli_login_server_unavailable_is_reported_not_traced(capsys):
 
     login_mock = AsyncMock(side_effect=_bridge.PostLoginCheckFailed("acme is not answering (502)"))
     with patch("mcpgen._bridge.login", login_mock):
-        assert main(["login", "acme"]) == 1
+        assert main(["login", "acme", "--force"]) == 1
     assert "502" in capsys.readouterr().err
 
 
@@ -4717,7 +4717,7 @@ def test_cli_login_callback_timeout_flag(argv_flag, expected):
 
     login_mock = AsyncMock()
     with patch("mcpgen._bridge.login", login_mock):
-        assert main(["login", "acme", *argv_flag]) == 0
+        assert main(["login", "acme", "--force", *argv_flag]) == 0
     assert login_mock.await_args.kwargs["callback_timeout"] == expected
 
 
@@ -4851,7 +4851,7 @@ def test_cli_login_passes_creds_path(argv_flag, expected):
 
     login_mock = AsyncMock()
     with patch("mcpgen._bridge.login", login_mock):
-        assert main(["login", "acme", *argv_flag]) == 0
+        assert main(["login", "acme", "--force", *argv_flag]) == 0
     assert login_mock.await_args.args[1] == expected
 
 

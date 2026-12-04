@@ -2,6 +2,17 @@
 
 ## [Unreleased] — 0.15.0
 
+### Changed
+
+- **`mcpgen login` keeps a credential that still works.** It first opens a session with the
+  stored credential, renewing a token near or past expiry through its refresh token, and
+  calls `list_tools`. If that works it prints `Already logged in (<server>); …` and exits 0
+  without a browser round. The browser login runs when no token is stored or the credential
+  is dead, including a `401` to a token that still looks fresh. Any other failure of the
+  check (`TokenRefreshUnavailable`, a `502`) is reported as one line with exit 1. The new
+  `--force` flag skips the check and logs in through the browser, as `login` always did
+  before. The Python `login()` and `ensure_login()` are unchanged.
+
 ### Fixed
 
 - **`mcpgen login` reports a failed authorization as one line.** When the authorization
