@@ -1870,6 +1870,19 @@ def _cmd_login(ns: argparse.Namespace) -> int:
         # exit 1, no traceback. A subclass needing other handling goes above this clause.
         print(f"[login] error: {exc}", file=sys.stderr)
         return 1
+    except (FileNotFoundError, ValueError, McpError) as exc:
+        # Raised by `login()` before the OAuth flow starts: an unknown server name or an
+        # unreadable config. The message is printed whole, without `_describe`'s cap, so
+        # an unknown name shows every configured server to pick from. It is still
+        # redacted, since a config parse error can quote the file's headers.
+        print(f"[login] error: {_bridge._redact_secret_text(str(exc))}", file=sys.stderr)
+        return 1
+    except BaseExceptionGroup as exc:
+        # A failure inside the OAuth flow (an `?error=` redirect, a callback timeout, a
+        # failed `initialize`) arrives as the transport's ExceptionGroup.
+        _check_reportable(exc)
+        print(f"[login] error: {_bridge._describe(exc)}", file=sys.stderr)
+        return 1
     return 0
 
 

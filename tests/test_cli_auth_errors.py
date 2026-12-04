@@ -10,6 +10,7 @@ pydantic error.
 
 from __future__ import annotations
 
+import json
 from unittest.mock import patch
 
 import pytest
@@ -78,3 +79,87 @@ def test_check_keeps_its_own_exit_code_for_an_auth_failure(tmp_path):
 
     with patch("mcpgen.cli._list_tools", side_effect=exc):
         assert cli.main(["check", "acme", "--manifest", str(manifest)]) == 2
+
+
+def _failing_authorization_server(request):
+    """An MCP server behind OAuth whose authorization step the user never gets past."""
+    import httpx
+
+    path = request.url.path
+    if path == "/mcp":
+        return httpx.Response(
+            401,
+            headers={
+                "WWW-Authenticate": 'Bearer resource_metadata="https://mcp.test/.well-known/oauth-protected-resource/mcp"'
+            },
+        )
+    if path.startswith("/.well-known/oauth-protected-resource"):
+        return httpx.Response(
+            200, json={"resource": "https://mcp.test/mcp", "authorization_servers": ["https://as.test"]}
+        )
+    if path == "/.well-known/oauth-authorization-server":
+        return httpx.Response(
+            200,
+            json={
+                "issuer": "https://as.test",
+                "authorization_endpoint": "https://as.test/authorize",
+                "token_endpoint": "https://as.test/token",
+                "registration_endpoint": "https://as.test/register",
+                "response_types_supported": ["code"],
+                "code_challenge_methods_supported": ["S256"],
+            },
+        )
+    if path == "/register":
+        return httpx.Response(201, json={"client_id": "cid", "redirect_uris": ["http://localhost/callback"]})
+    return httpx.Response(404)
+
+
+def test_login_reports_a_refused_authorization_as_a_message(tmp_path, monkeypatch, capsys, caplog):
+    """An authorization server that redirects back with `?error=` ends `login` with one line.
+
+    The error reaches `_cmd_login` wrapped in the transport's ExceptionGroup, and the SDK
+    logs it with a traceback on the way out. Neither belongs on screen: the cause is the
+    authorization server's answer, which the message names.
+    """
+    import io
+    import logging
+
+    import httpx
+
+    real_factory = _bridge.create_mcp_http_client
+
+    def factory(headers=None, auth=None, **kwargs):
+        client = real_factory(headers=headers, auth=auth, **kwargs)
+        client._transport = httpx.MockTransport(_failing_authorization_server)
+        return client
+
+    monkeypatch.setattr(_bridge, "create_mcp_http_client", factory)
+    monkeypatch.setattr("sys.stdin", io.StringIO("http://localhost/callback?error=invalid_target\n"))
+    caplog.set_level(logging.DEBUG)
+
+    argv = ["login", "acme", "--url", "https://mcp.test/mcp", "--creds", str(tmp_path / "c.json"), "--headless"]
+    assert cli.main(argv) == 1
+
+    err = capsys.readouterr().err
+    assert "[login] error:" in err
+    assert "invalid_target" in err
+    assert "Traceback" not in err
+    assert not [r for r in caplog.records if r.exc_info]
+
+
+def test_login_to_an_unknown_server_lists_every_configured_one(tmp_path, capsys):
+    """One line naming every configured server, exit 1, no traceback.
+
+    The list is the point of the message, so it is printed whole: a config with dozens of
+    servers runs well past the cap `_describe` puts on a line.
+    """
+    names = [f"server_{i:02d}" for i in range(60)]
+    config = tmp_path / "servers.json"
+    config.write_text(json.dumps({"mcpServers": {n: {"url": f"https://{n}.example/mcp"} for n in names}}))
+
+    assert cli.main(["login", "typo", "--config", str(config), "--creds", str(tmp_path / "c.json")]) == 1
+
+    err = capsys.readouterr().err
+    assert err.startswith("[login] error: Unknown server 'typo'")
+    assert all(n in err for n in names)
+    assert "Traceback" not in err

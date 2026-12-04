@@ -47,6 +47,7 @@ import weakref
 import webbrowser
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
+from contextvars import ContextVar
 from datetime import timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -606,23 +607,36 @@ class ReauthenticationRequired(Exception):
 _SDK_AUTH_LOGGER = "mcp.client.auth.oauth2"
 
 
-class _ExpectedReauthFilter(logging.Filter):
-    """Drops the SDK's "OAuth flow error" record when the error is our ReauthenticationRequired.
+_IN_LOGIN: ContextVar[bool] = ContextVar("mcpgen_in_login", default=False)
+"""True while `login()` runs its OAuth flow, in its task and the transport tasks it starts."""
 
-    A session over a dead refresh token reaches the SDK's authorization branch, where
-    `_http_session`'s redirect handler raises ReauthenticationRequired by design. The SDK
-    logs every exception there with `logger.exception`, so a run fanning out N calls would
-    write N tracebacks before the caller reports the one error that matters. Every other
-    record on that logger passes.
+
+class _ReportedFlowErrorFilter(logging.Filter):
+    """Drops the SDK's "OAuth flow error" records for errors that reach mcpgen's caller anyway.
+
+    The SDK logs every exception in its authorization branch with `logger.exception` and
+    re-raises it. Two kinds are reported by the caller, so the traceback only buries the
+    one line that matters:
+
+    - ``ReauthenticationRequired``: a session over a dead refresh token reaches that branch,
+      where `_http_session`'s redirect handler raises it by design. A run fanning out N
+      calls would write N tracebacks before the one report.
+    - any exception during `login()` (`_IN_LOGIN`): the flow there is the login itself, and
+      every failure in it propagates out of `login()`. `mcpgen login` prints it as one line,
+      or as a traceback when it is a bug.
+
+    Every other record on that logger passes, including records without an exception.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
         exc = record.exc_info[1] if record.exc_info else None
-        return not isinstance(exc, ReauthenticationRequired)
+        if exc is None:
+            return True
+        return not (_IN_LOGIN.get() or isinstance(exc, ReauthenticationRequired))
 
 
-if not any(isinstance(f, _ExpectedReauthFilter) for f in logging.getLogger(_SDK_AUTH_LOGGER).filters):
-    logging.getLogger(_SDK_AUTH_LOGGER).addFilter(_ExpectedReauthFilter())
+if not any(isinstance(f, _ReportedFlowErrorFilter) for f in logging.getLogger(_SDK_AUTH_LOGGER).filters):
+    logging.getLogger(_SDK_AUTH_LOGGER).addFilter(_ReportedFlowErrorFilter())
 
 
 class LoginWontHelp(Exception):
@@ -3050,6 +3064,9 @@ async def login(
             callback_handler=callback_handler,
         )
 
+        # Set before `_open_http` so the transport tasks it starts, where the SDK's auth flow
+        # runs and logs, copy the value into their context.
+        in_login = _IN_LOGIN.set(True)
         try:
             try:
                 async with _open_http(server_url, auth=provider) as (read, write, _):
@@ -3072,6 +3089,7 @@ async def login(
                 # `LoginWontHelp` taxonomy, so a traceback is its normal rendering.
                 raise _explain_registration_error(e) from None
         finally:
+            _IN_LOGIN.reset(in_login)
             if callback_future is not None and not callback_future.done():
                 callback_future.set_result((None, None))
             await asyncio.sleep(0)

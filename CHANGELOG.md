@@ -2,6 +2,16 @@
 
 ## [Unreleased] — 0.15.0
 
+### Fixed
+
+- **`mcpgen login` reports a failed authorization as one line.** When the authorization
+  server redirects back with `?error=` (for example `invalid_target`), the callback times out,
+  or the session fails before a token is issued, `login` prints `[login] error: <cause>` and
+  exits 1. Before, it crashed with an uncaught `ExceptionGroup` traceback. The MCP SDK's
+  "OAuth flow error" traceback is also kept out of the output during `login`, since the error
+  reaches the caller anyway. An unknown server name or an unreadable config also gets one
+  line, and for an unknown name it lists every configured server.
+
 ## [0.14.0] — 2026-12-03
 
 ### Added
