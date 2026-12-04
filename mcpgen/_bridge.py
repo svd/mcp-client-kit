@@ -47,6 +47,7 @@ import weakref
 import webbrowser
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
+from contextvars import ContextVar
 from datetime import timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -606,23 +607,36 @@ class ReauthenticationRequired(Exception):
 _SDK_AUTH_LOGGER = "mcp.client.auth.oauth2"
 
 
-class _ExpectedReauthFilter(logging.Filter):
-    """Drops the SDK's "OAuth flow error" record when the error is our ReauthenticationRequired.
+_IN_LOGIN: ContextVar[bool] = ContextVar("mcpgen_in_login", default=False)
+"""True while `login()` runs its OAuth flow, in its task and the transport tasks it starts."""
 
-    A session over a dead refresh token reaches the SDK's authorization branch, where
-    `_http_session`'s redirect handler raises ReauthenticationRequired by design. The SDK
-    logs every exception there with `logger.exception`, so a run fanning out N calls would
-    write N tracebacks before the caller reports the one error that matters. Every other
-    record on that logger passes.
+
+class _ReportedFlowErrorFilter(logging.Filter):
+    """Drops the SDK's "OAuth flow error" records for errors that reach mcpgen's caller anyway.
+
+    The SDK logs every exception in its authorization branch with `logger.exception` and
+    re-raises it. Two kinds are reported by the caller, so the traceback only buries the
+    one line that matters:
+
+    - ``ReauthenticationRequired``: a session over a dead refresh token reaches that branch,
+      where `_http_session`'s redirect handler raises it by design. A run fanning out N
+      calls would write N tracebacks before the one report.
+    - any exception during `login()` (`_IN_LOGIN`): the flow there is the login itself, and
+      every failure in it propagates out of `login()`. `mcpgen login` prints it as one line,
+      or as a traceback when it is a bug.
+
+    Every other record on that logger passes, including records without an exception.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
         exc = record.exc_info[1] if record.exc_info else None
-        return not isinstance(exc, ReauthenticationRequired)
+        if exc is None:
+            return True
+        return not (_IN_LOGIN.get() or isinstance(exc, ReauthenticationRequired))
 
 
-if not any(isinstance(f, _ExpectedReauthFilter) for f in logging.getLogger(_SDK_AUTH_LOGGER).filters):
-    logging.getLogger(_SDK_AUTH_LOGGER).addFilter(_ExpectedReauthFilter())
+if not any(isinstance(f, _ReportedFlowErrorFilter) for f in logging.getLogger(_SDK_AUTH_LOGGER).filters):
+    logging.getLogger(_SDK_AUTH_LOGGER).addFilter(_ReportedFlowErrorFilter())
 
 
 class LoginWontHelp(Exception):
@@ -2931,6 +2945,86 @@ def _load_store_for_login(storage: FileTokenStorage) -> dict:
         return {}
 
 
+def _login_server_url(server_name: str, url: str | None, config_path: str | Path | None) -> str:
+    """The URL `login()` and `check_login()` authenticate against: *url*, else the configured one."""
+    _servers = servers(config_path=config_path)
+    server_url = url or _servers.get(server_name)
+    if server_url is None:
+        raise ValueError(f"Unknown server {server_name!r}. Pass --url or add it to config. Known: {list(_servers)}")
+    return server_url
+
+
+def _every_leaf_is(exc: BaseException, kind: type[BaseException]) -> bool:
+    if isinstance(exc, BaseExceptionGroup):
+        return all(_every_leaf_is(inner, kind) for inner in exc.exceptions)
+    return isinstance(exc, kind)
+
+
+async def check_login(
+    server_name: str,
+    creds_path: Path = DEFAULT_CREDS_PATH,
+    *,
+    url: str | None = None,
+    client_name: str | None = None,
+    config_path: str | Path | None = None,
+    cred_backend: str | None = None,
+) -> bool:
+    """Whether the stored credential for *server_name* still opens a working session.
+
+    `mcpgen login` runs this before `login()` unless `--force` is given, so a credential
+    that still works costs no browser round. It opens the session every other command
+    opens: `_pre_flight_refresh` first renews a token near or past expiry, then
+    `list_tools` confirms the resource server accepts the token, since a token can look
+    fresh on disk and still be revoked.
+
+    Returns True, after printing a confirmation, when the session works. Returns False
+    when a browser login is needed: no token is stored, the store cannot be parsed
+    (`login()` moves it aside), or the credential is dead (`ReauthenticationRequired`,
+    from the refresh or from a 401 inside the session).
+
+    Raises
+    ------
+    ValueError
+        *server_name* is not configured and no *url* was given.
+    TokenRefreshUnavailable
+        From `_pre_flight_refresh`: the renewal failed in a way a browser round cannot fix.
+    LoginWontHelp
+        The session failed any other way: a 502 from the origin, a transport error, an
+        MCP error from `list_tools`. Nothing says the credential is at fault.
+    """
+    server_url = _login_server_url(server_name, url, config_path)
+    storage = FileTokenStorage(server_name, creds_path, backend=resolve_cred_backend(cred_backend))
+    try:
+        before = _stored_tokens(storage)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return False
+    if not before:
+        return False
+
+    try:
+        async with _http_session(
+            server_name, server_url, client_name=client_name, cred_backend=cred_backend, creds_path=creds_path
+        ) as s:
+            tools = await s.list_tools()
+    except BaseException as exc:
+        if _carries_interrupt(exc) or isinstance(exc, TokenRefreshUnavailable):
+            raise
+        # A 401 inside the session reaches the SDK's authorization branch, where
+        # `_http_session`'s redirect handler raises this, wrapped in the transport's group.
+        if _every_leaf_is(exc, ReauthenticationRequired):
+            print(f"The stored credential for {server_name!r} no longer works; logging in again.")
+            return False
+        # `from None`, as in `login()`: `_describe` redacts, and the chain could carry a
+        # token response the SDK quoted back.
+        raise LoginWontHelp(
+            f"The stored credential for {server_name!r} could not be checked: {_describe(exc)}."
+        ) from None
+
+    refreshed = "; token refreshed" if _stored_tokens(storage).get("access_token") != before.get("access_token") else ""
+    print(f"Already logged in ({server_name}){refreshed}; {len(tools.tools)} tool(s) available")
+    return True
+
+
 async def login(
     server_name: str,
     creds_path: Path = DEFAULT_CREDS_PATH,
@@ -2959,11 +3053,7 @@ async def login(
     Raises LoginWontHelp when the credential store cannot be parsed *and* cannot be
     moved aside. The fix is a human moving that file, so no browser round is attempted.
     """
-    _servers = servers(config_path=config_path)
-    server_url = url or _servers.get(server_name)
-    if server_url is None:
-        raise ValueError(f"Unknown server {server_name!r}. Pass --url or add it to config. Known: {list(_servers)}")
-
+    server_url = _login_server_url(server_name, url, config_path)
     storage = FileTokenStorage(server_name, creds_path, backend=resolve_cred_backend(cred_backend))
 
     # Stash the existing entry before clearing it. If the OAuth flow fails before it
@@ -3050,6 +3140,9 @@ async def login(
             callback_handler=callback_handler,
         )
 
+        # Set before `_open_http` so the transport tasks it starts, where the SDK's auth flow
+        # runs and logs, copy the value into their context.
+        in_login = _IN_LOGIN.set(True)
         try:
             try:
                 async with _open_http(server_url, auth=provider) as (read, write, _):
@@ -3072,6 +3165,7 @@ async def login(
                 # `LoginWontHelp` taxonomy, so a traceback is its normal rendering.
                 raise _explain_registration_error(e) from None
         finally:
+            _IN_LOGIN.reset(in_login)
             if callback_future is not None and not callback_future.done():
                 callback_future.set_result((None, None))
             await asyncio.sleep(0)

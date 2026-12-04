@@ -91,7 +91,7 @@ uv add mcp-client-kit            # or: pip install mcp-client-kit
 | `call <server> <tool>` | One live call, raw payload to disk — bootstrap ids / inspect output | `--out <path>` (required), `--args <json>`, `--timeout <seconds>` |
 | `read <server> <uri>` | Read one resource, contents to disk — the resource twin of `call` | `--out <path>` (required), `--args <json>` (template variables) |
 | `merge <server>` | Consolidate `.parts/` → `<server>.shapes.json`; emit gitignored `verify.json` | `--out <path>`, `--keep-parts`, `--no-scrub`, `--manifest <path>` |
-| `login <server>` | Browser OAuth login | `--headless` / `--no-headless`, `--callback-timeout <seconds>`, connection flags below |
+| `login <server>` | Browser OAuth login, unless the stored credential still works | `--force`, `--headless` / `--no-headless`, `--callback-timeout <seconds>`, connection flags below |
 | `migrate-creds` | Copy stored OAuth tokens between `file`/`keyring` backends | `--from`, `--to`, `--servers`, `--purge`, `--set-default`, `--creds <path>` |
 | `discover` | List MCP servers configured in Claude Code | `--host <id>` (repeatable), `--json` |
 
@@ -244,6 +244,15 @@ no declared type and will instead fail at the transport layer with the SDK's own
 ```bash
 mcpgen login myserver   # opens browser; token stored at ~/.mcpgen/credentials.json
 ```
+
+`login` checks the stored credential first, over the same session every other command opens.
+A token near or past expiry is renewed through its refresh token, then `list_tools` confirms
+the server accepts it. When that works, `login` prints `Already logged in (myserver); …` and
+exits 0 without opening a browser. It starts the browser login when no token is stored or the
+credential is dead (`ReauthenticationRequired`, below, including a `401` to a token that still
+looks fresh). A check that fails any other way, such as `TokenRefreshUnavailable` or a `502`
+from the server, ends with the error and exit 1. `--force` skips the check: it discards the
+stored credential, registers the client again and logs in through the browser.
 
 Re-run when you see `ReauthenticationRequired` — that is the one error a trip through the
 browser fixes. mcpgen raises it when the credential is gone: either there is nothing

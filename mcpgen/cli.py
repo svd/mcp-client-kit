@@ -1850,11 +1850,27 @@ def _cmd_check(ns: argparse.Namespace) -> int:
 
 
 def _cmd_login(ns: argparse.Namespace) -> int:
+    creds = _creds_path(ns) or _bridge.DEFAULT_CREDS_PATH
+    # True while the stored credential is being checked, where `--force` is the way past
+    # a failure; false once the browser login runs, where it would change nothing.
+    checking = not ns.force
     try:
+        if checking and asyncio.run(
+            _bridge.check_login(
+                ns.server,
+                creds,
+                url=ns.url,
+                client_name=ns.client_name,
+                config_path=ns.config,
+                cred_backend=ns.cred_backend,
+            )
+        ):
+            return 0
+        checking = False
         asyncio.run(
             _bridge.login(
                 ns.server,
-                _creds_path(ns) or _bridge.DEFAULT_CREDS_PATH,
+                creds,
                 url=ns.url,
                 client_name=ns.client_name,
                 config_path=ns.config,
@@ -1868,7 +1884,21 @@ def _cmd_login(ns: argparse.Namespace) -> int:
         # broke" and invites a pointless second browser round. The base is caught because
         # every member of this taxonomy means the same thing to a CLI user: the message,
         # exit 1, no traceback. A subclass needing other handling goes above this clause.
-        print(f"[login] error: {exc}", file=sys.stderr)
+        hint = " To discard the stored credential and log in anyway, pass --force." if checking else ""
+        print(f"[login] error: {exc}{hint}", file=sys.stderr)
+        return 1
+    except (FileNotFoundError, ValueError, McpError) as exc:
+        # Raised by `login()` before the OAuth flow starts: an unknown server name or an
+        # unreadable config. The message is printed whole, without `_describe`'s cap, so
+        # an unknown name shows every configured server to pick from. It is still
+        # redacted, since a config parse error can quote the file's headers.
+        print(f"[login] error: {_bridge._redact_secret_text(str(exc))}", file=sys.stderr)
+        return 1
+    except BaseExceptionGroup as exc:
+        # A failure inside the OAuth flow (an `?error=` redirect, a callback timeout, a
+        # failed `initialize`) arrives as the transport's ExceptionGroup.
+        _check_reportable(exc)
+        print(f"[login] error: {_bridge._describe(exc)}", file=sys.stderr)
         return 1
     return 0
 
@@ -2289,8 +2319,19 @@ def main(argv: list[str] | None = None) -> int:
     _add_conn_args(ck)
     ck.set_defaults(func=_cmd_check)
 
-    lg = sub.add_parser("login", help="browser OAuth login for a named server")
+    lg = sub.add_parser(
+        "login",
+        help="browser OAuth login for a named server, unless the stored credential still works",
+        description="Checks the stored credential first: a working one, renewed through its refresh token "
+        "when it is near or past expiry, ends the command without a browser round. A missing or dead "
+        "credential starts the browser login.",
+    )
     lg.add_argument("server", help="server name (e.g. acme)")
+    lg.add_argument(
+        "--force",
+        action="store_true",
+        help="skip the check: discard the stored credential, register the client again and log in through the browser",
+    )
     _add_conn_args(lg)
     _add_headless_flag(lg)
     lg.add_argument(
